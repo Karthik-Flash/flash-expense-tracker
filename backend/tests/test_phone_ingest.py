@@ -781,6 +781,198 @@ def test_quick_categorise_and_ignore_via_ingest_and_actions_with_isolation(
         assert d.role == "ignored" and d.role_basis == "owner"
 
 
+def test_dual_bank_identical_1_rupee_credits_and_delayed_sms_scenarios(
+    client, db_engine, token
+) -> None:
+    """D-167: Two identical ₹1 credits 1 min apart (SBI GPay + HDFC GPay & SMS) stay 2 txns."""
+    from app.models import DuplicateCandidate, TxnDerived
+
+    # Scenario A (Real-time Galaxy A55 bug):
+    # 20:49 GPay #1 (SBI, no SMS) + 20:50 GPay #2 (HDFC) + 20:50:02 HDFC date-only SMS
+    # -> MUST yield exactly 2 transactions (1 HDFC with UTR + human name, 1 GPay/SBI).
+    t_2049 = WHEN + timedelta(days=10)
+    t_2050 = t_2049 + timedelta(minutes=1)
+    gpay_sbi = _event(
+        "d1" + "0" * 62,
+        source="notification",
+        bank="GPAY",
+        direction="credit",
+        amount_paise=100,
+        account_last4=None,
+        counterparty="TEST PERSON ALPHA",
+        reference=None,
+        utr_norm=None,
+        when=t_2049,
+        time_inferred=False,
+    )
+    gpay_hdfc = _event(
+        "d1" + "1" * 62,
+        source="notification",
+        bank="GPAY",
+        direction="credit",
+        amount_paise=100,
+        account_last4=None,
+        counterparty="TEST PERSON ALPHA",
+        reference=None,
+        utr_norm=None,
+        when=t_2050,
+        time_inferred=False,
+    )
+    hdfc_sms = _event(
+        "d1" + "2" * 62,
+        source="sms",
+        bank="HDFC",
+        direction="credit",
+        amount_paise=100,
+        account_last4="0001",
+        counterparty="*0008@ybl",
+        reference="612300000991",
+        utr_norm="612300000991",
+        when=t_2050 + timedelta(seconds=2),
+        received_at=t_2050 + timedelta(seconds=2),
+        time_inferred=True,
+    )
+    assert _upload_events(client, token, gpay_sbi).json()["counts"]["stored"] == 1
+    assert _upload_events(client, token, gpay_hdfc).json()["counts"]["stored"] == 1
+    assert _upload_events(client, token, hdfc_sms).json()["counts"]["merged"] == 1
+    with sessionmaker(db_engine)() as s:
+        from app.api import ops
+
+        txns = s.scalars(
+            select(Transaction)
+            .where(Transaction.amount_paise == 100)
+            .order_by(Transaction.txn_time_utc)
+        ).all()
+        assert len(txns) == 2
+        assert txns[0].bank == "GPAY" and txns[0].utr_norm is None
+        assert txns[1].bank == "HDFC" and txns[1].utr_norm == "612300000991"
+        assert txns[1].counterparty_raw == "TEST PERSON ALPHA *0008@ybl"
+        ops.ensure_fresh(s, txns[0].owner_id)
+        assert s.get(TxnDerived, txns[1].id).display_name == "Test Person Alpha"
+
+    # Scenario B (75-min delayed HDFC SMS with explicit in-body time = 20:50:00):
+    # Still merges cleanly into 20:50 GPay #2 -> exactly 2 transactions, zero dupes.
+    t2_49 = WHEN + timedelta(days=11)
+    t2_50 = t2_49 + timedelta(minutes=1)
+    assert (
+        _upload_events(
+            client,
+            token,
+            _event(
+                "d2" + "0" * 62,
+                source="notification",
+                bank="GPAY",
+                direction="credit",
+                amount_paise=200,
+                account_last4=None,
+                counterparty="TEST PERSON ALPHA",
+                reference=None,
+                utr_norm=None,
+                when=t2_49,
+                time_inferred=False,
+            ),
+            _event(
+                "d2" + "1" * 62,
+                source="notification",
+                bank="GPAY",
+                direction="credit",
+                amount_paise=200,
+                account_last4=None,
+                counterparty="TEST PERSON ALPHA",
+                reference=None,
+                utr_norm=None,
+                when=t2_50,
+                time_inferred=False,
+            ),
+        ).json()["counts"]["stored"]
+        == 2
+    )
+    delayed_explicit_sms = _event(
+        "d2" + "2" * 62,
+        source="sms",
+        bank="HDFC",
+        direction="credit",
+        amount_paise=200,
+        account_last4="0001",
+        counterparty="*0008@ybl",
+        reference="612300000992",
+        utr_norm="612300000992",
+        when=t2_50,  # explicit in-body time = 20:50:00
+        received_at=t2_50 + timedelta(minutes=75),  # arrived 75 min late at 22:05
+        time_inferred=False,
+    )
+    assert _upload_events(client, token, delayed_explicit_sms).json()["counts"]["merged"] == 1
+    with sessionmaker(db_engine)() as s:
+        txns2 = s.scalars(
+            select(Transaction)
+            .where(Transaction.amount_paise == 200)
+            .order_by(Transaction.txn_time_utc)
+        ).all()
+        assert len(txns2) == 2
+        assert txns2[0].bank == "GPAY"
+        assert txns2[1].bank == "HDFC" and txns2[1].utr_norm == "612300000992"
+
+    # Scenario C (75-min delayed date-only HDFC SMS, no clock time):
+    # Cannot tell 20:49 vs 20:50 apart -> zero lost payments, flags safe DuplicateCandidates.
+    t3_49 = WHEN + timedelta(days=12)
+    t3_50 = t3_49 + timedelta(minutes=1)
+    assert (
+        _upload_events(
+            client,
+            token,
+            _event(
+                "d3" + "0" * 62,
+                source="notification",
+                bank="GPAY",
+                direction="credit",
+                amount_paise=300,
+                account_last4=None,
+                counterparty="TEST PERSON ALPHA",
+                reference=None,
+                utr_norm=None,
+                when=t3_49,
+                time_inferred=False,
+            ),
+            _event(
+                "d3" + "1" * 62,
+                source="notification",
+                bank="GPAY",
+                direction="credit",
+                amount_paise=300,
+                account_last4=None,
+                counterparty="TEST PERSON ALPHA",
+                reference=None,
+                utr_norm=None,
+                when=t3_50,
+                time_inferred=False,
+            ),
+        ).json()["counts"]["stored"]
+        == 2
+    )
+    delayed_date_only_sms = _event(
+        "d3" + "2" * 62,
+        source="sms",
+        bank="HDFC",
+        direction="credit",
+        amount_paise=300,
+        account_last4="0001",
+        counterparty="*0008@ybl",
+        reference="612300000993",
+        utr_norm="612300000993",
+        when=t3_50 + timedelta(minutes=75),
+        received_at=t3_50 + timedelta(minutes=75),
+        time_inferred=True,
+    )
+    assert _upload_events(client, token, delayed_date_only_sms).json()["counts"]["stored"] == 1
+    with sessionmaker(db_engine)() as s:
+        txns3 = s.scalars(select(Transaction).where(Transaction.amount_paise == 300)).all()
+        assert len(txns3) == 3  # zero lost payments
+        cands = s.scalars(
+            select(DuplicateCandidate).where(DuplicateCandidate.rule == "cross_source_2h")
+        ).all()
+        assert len(cands) >= 2
+
+
 def test_quick_actions_atomic_and_device_endpoint_with_isolation(client, db_engine, token) -> None:
     import uuid
 

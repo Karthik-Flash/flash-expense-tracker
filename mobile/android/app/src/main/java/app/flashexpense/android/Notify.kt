@@ -168,7 +168,16 @@ object Notify {
 
         return try {
             NotificationManagerCompat.from(context).notify(notifId, builder.build())
-            queue.recordAlert(notifId, event.direction, event.amountPaise, event.source, activeHash, mergedRawPayee, now)
+            queue.recordAlert(
+                notifId = notifId,
+                direction = event.direction,
+                amountPaise = event.amountPaise,
+                source = prior?.source ?: event.source,
+                eventHash = activeHash,
+                counterpartyRaw = mergedRawPayee,
+                atMs = prior?.atMs ?: now,
+                paired = prior != null,
+            )
             true
         } catch (_: SecurityException) {
             false

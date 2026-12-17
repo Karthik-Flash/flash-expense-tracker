@@ -29,6 +29,9 @@ from app.engine.parsers.generic import HINT as GENERIC
 SEP = "\x1f"  # unit separator: cannot occur in sender IDs, never ambiguous
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 CANDIDATE_WINDOW = timedelta(minutes=10)
+CROSS_SOURCE_TIGHT_WINDOW = timedelta(minutes=2)
+CROSS_SOURCE_EXACT_GAP = timedelta(seconds=10)
+CROSS_SOURCE_MIN_SEPARATION = timedelta(seconds=45)
 CROSS_SOURCE_WINDOW = timedelta(hours=2)
 CANDIDATE_RULE = "same_amount_10min"
 CROSS_SOURCE_CANDIDATE_RULE = "cross_source_2h"
