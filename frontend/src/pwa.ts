@@ -13,7 +13,7 @@ export const pwaOptions: Partial<VitePWAOptions> = {
   manifest: {
     // id equals the id browsers already computed from start_url, so installs are not duplicated.
     id: '/',
-    name: 'Flash Expense Tracker',
+    name: 'Flash: Expense Tracker',
     short_name: 'Flash',
     description: 'Personal expense tracker',
     // The light page colour (index.css --color-bg): the splash shows what the first paint shows.

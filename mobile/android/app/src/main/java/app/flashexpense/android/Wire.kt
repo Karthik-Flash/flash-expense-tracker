@@ -447,7 +447,7 @@ object Wire {
                 (p.categoryName?.let { " · $it" } ?: "")
         } else {
             "Received ${rupees(p.amountPaise)}" + (name?.let { " from $it" } ?: "") +
-                if (p.paidBackQuestion) " · Paid back?" else ""
+                if (p.paidBackQuestion) " · Paid back or transfer?" else ""
         }
     }
 

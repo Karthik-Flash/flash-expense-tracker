@@ -1,6 +1,6 @@
 {
   "appId": "app.flashexpense.android",
-  "appName": "Flash",
+  "appName": "Flash: Expense Tracker",
   "webDir": "dist-android",
   "android": {
     "path": "../mobile/android"

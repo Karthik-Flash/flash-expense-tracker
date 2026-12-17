@@ -53,7 +53,7 @@ class PhoneLogicTest {
         assertEquals("Paid ₹1,23,456.50 to Test Cafe · Food & Drinks", Wire.notificationText(payment("debit", 12_345_650)))
         assertEquals("Paid ₹1", Wire.notificationText(payment("debit", 100, name = null, cat = null)))
         assertEquals("Received ₹500 from Test Friend", Wire.notificationText(payment("credit", 50_000, "Test Friend")))
-        assertEquals("Received ₹500 from Test Friend · Paid back?", Wire.notificationText(payment("credit", 50_000, "Test Friend", ask = true)))
+        assertEquals("Received ₹500 from Test Friend · Paid back or transfer?", Wire.notificationText(payment("credit", 50_000, "Test Friend", ask = true)))
         assertEquals("₹0.05", Wire.rupees(5))
         assertEquals("₹10,00,000", Wire.rupees(100_000_000))
         assertEquals("₹999", Wire.rupees(99_900))

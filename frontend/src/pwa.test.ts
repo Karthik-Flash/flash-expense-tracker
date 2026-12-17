@@ -6,7 +6,7 @@ import { buildId, pwaOptions } from './pwa.ts'
 test('the manifest has what an install needs', () => {
   const m = pwaOptions.manifest
   assert.ok(m)
-  assert.equal(m.name, 'Flash Expense Tracker')
+  assert.equal(m.name, 'Flash: Expense Tracker')
   assert.equal(m.short_name, 'Flash')
   assert.equal(m.display, 'standalone')
   assert.equal(m.start_url, '/')
