@@ -145,6 +145,45 @@ object EventDedup {
         occIndex: Int,
         istDay: String = MoneyAndTime.istDay(receivedMs),
     ): String = MoneyAndTime.smsEventHash(senderCore, normBodyHash, istDay, occIndex)
+
+    /** Fingerprint for Samsung/OEM re-posts of the exact same notification instance. */
+    fun notifFingerprint(pkg: String, sbnKey: String, postTimeMs: Long, normTextHash: String): String =
+        MoneyAndTime.sha256Hex("notif_fp", pkg, sbnKey, postTimeMs, normTextHash)
+
+    /** Deterministic event hash for parsed push notifications (independent of sbn.key). */
+    fun notifEventHash(
+        appCode: String,
+        direction: String,
+        amountPaise: Long,
+        normTextHash: String,
+        postTimeMs: Long,
+        occIndex: Int,
+    ): String = MoneyAndTime.sha256Hex(
+        "notif",
+        appCode,
+        direction,
+        amountPaise,
+        normTextHash,
+        MoneyAndTime.istDay(postTimeMs),
+        occIndex,
+    )
+
+    /** True when raw counterparty text looks like a pure/masked UPI ID rather than a human name. */
+    fun isVpaOnly(raw: String?): Boolean {
+        val s = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        return '@' in s && ' ' !in s
+    }
+
+    /** Combine a clean human/merchant name with a VPA when two cross-source alerts arrive together. */
+    fun mergeDisplayPayee(first: String?, second: String?): String? {
+        val a = first?.trim()?.takeIf { it.isNotEmpty() }
+        val b = second?.trim()?.takeIf { it.isNotEmpty() }
+        if (a == null) return b
+        if (b == null) return a
+        if (isVpaOnly(a) && !isVpaOnly(b)) return b
+        if (isVpaOnly(b) && !isVpaOnly(a)) return a
+        return if (b.length > a.length && !b.contains('*')) b else a
+    }
 }
 
 /**

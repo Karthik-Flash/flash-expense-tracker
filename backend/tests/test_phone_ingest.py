@@ -582,6 +582,92 @@ def test_delayed_bank_sms_dedup_tier1_and_tier3_scenarios(client, db_engine, tok
         assert len(cands) == 2
 
 
+def test_cross_source_notification_and_sms_enriches_human_name_both_orders(
+    client, db_engine, token
+) -> None:
+    """GPay human name + HDFC masked VPA SMS merge in either order keeping name + VPA + UTR."""
+    from app.models import TxnDerived
+
+    # Order A: GPay notification arrives first, HDFC SMS arrives 2s later.
+    t_a = WHEN + timedelta(days=6)
+    gpay_a = _event(
+        "f1" + "0" * 62,
+        source="notification",
+        bank="GPAY",
+        direction="credit",
+        amount_paise=100,
+        account_last4=None,
+        counterparty="TEST PERSON ALPHA",
+        reference=None,
+        utr_norm=None,
+        when=t_a,
+        time_inferred=False,
+    )
+    hdfc_a = _event(
+        "f1" + "1" * 62,
+        source="sms",
+        bank="HDFC",
+        direction="credit",
+        amount_paise=100,
+        account_last4="0001",
+        counterparty="*0008@ybl",
+        reference="612300000911",
+        utr_norm="612300000911",
+        when=t_a + timedelta(seconds=2),
+        time_inferred=True,
+    )
+    assert _upload_events(client, token, gpay_a).json()["counts"]["stored"] == 1
+    assert _upload_events(client, token, hdfc_a).json()["counts"]["merged"] == 1
+
+    # Order B: HDFC SMS arrives first, GPay notification arrives 2s later.
+    t_b = WHEN + timedelta(days=7)
+    hdfc_b = _event(
+        "f2" + "0" * 62,
+        source="sms",
+        bank="HDFC",
+        direction="credit",
+        amount_paise=200,
+        account_last4="0001",
+        counterparty="*0009@ybl",
+        reference="612300000912",
+        utr_norm="612300000912",
+        when=t_b,
+        time_inferred=True,
+    )
+    gpay_b = _event(
+        "f2" + "1" * 62,
+        source="notification",
+        bank="GPAY",
+        direction="credit",
+        amount_paise=200,
+        account_last4=None,
+        counterparty="TEST PERSON BETA",
+        reference=None,
+        utr_norm=None,
+        when=t_b + timedelta(seconds=2),
+        time_inferred=False,
+    )
+    assert _upload_events(client, token, hdfc_b).json()["counts"]["stored"] == 1
+    assert _upload_events(client, token, gpay_b).json()["counts"]["merged"] == 1
+
+    with sessionmaker(db_engine)() as s:
+        from app.api import ops
+
+        txn_a = s.scalar(select(Transaction).where(Transaction.amount_paise == 100))
+        txn_b = s.scalar(select(Transaction).where(Transaction.amount_paise == 200))
+        assert txn_a.bank == "HDFC" and txn_a.account_last4 == "0001"
+        assert txn_a.utr_norm == "612300000911"
+        assert txn_a.counterparty_raw == "TEST PERSON ALPHA *0008@ybl"
+        assert txn_b.bank == "HDFC" and txn_b.utr_norm == "612300000912"
+        assert txn_b.counterparty_raw == "TEST PERSON BETA *0009@ybl"
+
+        ops.ensure_fresh(s, txn_a.owner_id)
+        d_a = s.get(TxnDerived, txn_a.id)
+        d_b = s.get(TxnDerived, txn_b.id)
+        assert d_a.display_name == "Test Person Alpha" and d_a.merchant_key == "vpa:*0008@ybl"
+        assert d_b.display_name == "Test Person Beta" and d_b.merchant_key == "vpa:*0009@ybl"
+
+
 def test_quick_actions_atomic_and_device_endpoint_with_isolation(client, db_engine, token) -> None:
     import uuid
 

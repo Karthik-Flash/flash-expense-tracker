@@ -23,6 +23,7 @@ from typing import Protocol
 
 from app.engine import ParsedMessage
 from app.engine.merchant import normalise_merchant
+from app.engine.merchant import parts as merchant_parts
 from app.engine.parsers.generic import HINT as GENERIC
 
 SEP = "\x1f"  # unit separator: cannot occur in sender IDs, never ambiguous
@@ -113,19 +114,72 @@ def transaction_key(parsed: ParsedMessage, raw_hash: str) -> str | None:
 
 
 def payees_compatible(a: str | None, b: str | None) -> bool:
-    """Tier 3 compatibility check for cross-source (SMS <-> notification) matching."""
+    """Tier 3 compatibility check for cross-source (SMS <-> notification) matching.
+
+    Also allows a VPA-only counterparty (e.g. HDFC SMS `*0008@ybl`) to match a human/merchant
+    name-only counterparty (e.g. GPay `TEST PERSON ALPHA`) unless they resolve to two different
+    known brands.
+    """
     a_clean, b_clean = (a or "").strip(), (b or "").strip()
     if not a_clean or not b_clean:
         return True
     ma = normalise_merchant(a_clean, "upi")
     mb = normalise_merchant(b_clean, "upi")
-    if ma.brand_id and ma.brand_id == mb.brand_id:
-        return True
+    if ma.brand_id and mb.brand_id:
+        return ma.brand_id == mb.brand_id
     if ma.merchant_key and ma.merchant_key == mb.merchant_key:
         return True
+    pa = merchant_parts(a_clean)
+    pb = merchant_parts(b_clean)
+    if pa and pb:
+        a_vpa_only = bool(pa.vpa and not pa.tokens)
+        b_vpa_only = bool(pb.vpa and not pb.tokens)
+        a_name_only = bool(pa.tokens and not pa.vpa)
+        b_name_only = bool(pb.tokens and not pb.vpa)
+        if (a_vpa_only and b_name_only) or (b_vpa_only and a_name_only):
+            return True
     ta = set(_TOKEN.findall(a_clean.casefold())) - _PAYEE_STOP
     tb = set(_TOKEN.findall(b_clean.casefold())) - _PAYEE_STOP
     return bool(ta and tb and (ta & tb))
+
+
+def merge_counterparty(
+    existing: str | None, incoming: str | None, *, incoming_is_sms: bool
+) -> str | None:
+    """Combine cross-source (SMS <-> notification) counterparty strings cleanly.
+
+    When one side carries a human/merchant name and the other carries a masked/raw VPA
+    (e.g. GPay `TEST PERSON ALPHA` + HDFC SMS `*0008@ybl`), preserves BOTH as
+    `"<Name> <vpa>"` so `merchant.normalise_merchant()` renders the clean human display name
+    while keeping `vpa:<vpa>` as `merchant_key` for `PartyText` rule matching (D-068, D-164).
+    """
+    a = (existing or "").strip()
+    b = (incoming or "").strip()
+    if not a:
+        return b or None
+    if not b:
+        return a
+    pa = merchant_parts(a)
+    pb = merchant_parts(b)
+    if pa and pb:
+        if pa.vpa and not pa.tokens and pb.tokens and not pb.vpa:
+            return f"{b} {pa.vpa}"
+        if pb.vpa and not pb.tokens and pa.tokens and not pa.vpa:
+            return f"{a} {pb.vpa}"
+        if pa.vpa and pa.tokens and not (pb.vpa and pb.tokens):
+            return a
+        if pb.vpa and pb.tokens and not (pa.vpa and pa.tokens):
+            return b
+        if incoming_is_sms:
+            # SMS wins unless SMS is masked/placeholder and notification has a clean name.
+            if "*" in b and "*" not in a:
+                return a
+            return b
+        # Notification arriving after SMS: enrich if SMS had masked text and notif is clean.
+        if "*" in a and "*" not in b:
+            return b
+        return a
+    return b if incoming_is_sms else a
 
 
 class TxnLike(Protocol):

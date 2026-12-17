@@ -33,6 +33,7 @@ from app.pipeline.dedupe import (
     content_hash,
     event_key,
     is_candidate,
+    merge_counterparty,
     normal_body,
     payees_compatible,
     transaction_key,
@@ -378,18 +379,32 @@ def _cross_source_matches(
 def _upgrade_from_sms(
     session: Session, owner_id: uuid.UUID, txn: Transaction, parsed: ParsedMessage, key: str
 ) -> None:
-    """SMS fields outrank notification fields when cross-source merging."""
+    """SMS fields outrank notification fields when cross-source merging, while preserving
+    a cleaner human/merchant name from the notification alongside SMS VPA metadata."""
     fields = txn_fields(parsed)
     for name in ("bank", "account_last4", "channel", "reference", "utr_norm", "balance_paise"):
         if fields.get(name) is not None:
             setattr(txn, name, fields[name])
-    if fields.get("counterparty_raw"):
-        txn.counterparty_raw = fields["counterparty_raw"]
+    merged_payee = merge_counterparty(
+        txn.counterparty_raw, fields.get("counterparty_raw"), incoming_is_sms=True
+    )
+    if merged_payee:
+        txn.counterparty_raw = merged_payee
     if fields.get("txn_time_utc") and not parsed.time_inferred:
         txn.txn_time_utc = fields["txn_time_utc"]
         txn.time_inferred = False
     if txn.dedupe_key != key and find_by_key(session, owner_id, key) is None:
         txn.dedupe_key = key
+
+
+def _enrich_from_notification(txn: Transaction, parsed: ParsedMessage) -> None:
+    """When a push notification arrives after an SMS for the same transaction, enrich a
+    masked/VPA-only counterparty with the notification's clean human/merchant name."""
+    merged_payee = merge_counterparty(
+        txn.counterparty_raw, parsed.counterparty_raw, incoming_is_sms=False
+    )
+    if merged_payee:
+        txn.counterparty_raw = merged_payee
 
 
 def _add_candidate(session: Session, id_a: int, id_b: int, rule: str) -> int:
@@ -442,6 +457,8 @@ def ingest_event(
             _only_notification_sources(session, txn.id) or STATEMENT in (txn.hints or ())
         ):
             _upgrade_from_sms(session, owner_id, txn, parsed, key)
+        elif source == "notification":
+            _enrich_from_notification(txn, parsed)
         counts.transactions["merged"] += 1
         status = "merged"
     else:
@@ -451,6 +468,8 @@ def ingest_event(
             txn.status = "active"
             if source == "sms":
                 _upgrade_from_sms(session, owner_id, txn, parsed, key)
+            elif source == "notification":
+                _enrich_from_notification(txn, parsed)
             counts.transactions["merged"] += 1
             status = "merged"
         else:

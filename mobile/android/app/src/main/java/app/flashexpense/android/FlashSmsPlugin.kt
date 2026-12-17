@@ -59,10 +59,12 @@ class FlashSmsPlugin : Plugin() {
             Work.catchUp(context)
             Work.upload(context, "start")
         }
+        FlashNotificationListener.requestRebind(context)
     }
 
     override fun handleOnResume() {
         if (Store(context).cursorMs != null) Work.upload(context, "resume")
+        FlashNotificationListener.requestRebind(context)
     }
 
     /** A notification tap while the app runs (warm start, singleTask). */

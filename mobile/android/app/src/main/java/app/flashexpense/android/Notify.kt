@@ -69,15 +69,28 @@ object Notify {
         return 100_000_000 + (h % 800_000_000) * 2
     }
 
-    /** Post an instant local notification directly from an on-device parsed SMS (<20 ms). */
+    /**
+     * Post an instant local notification directly from an on-device parsed SMS or push alert (<20 ms).
+     * When the opposite source (SMS <-> notification) already alerted for the exact same
+     * (direction, amount_paise) within ±2 min, updates that notification in-place with the cleaner
+     * human payee name instead of firing a redundant second popup.
+     */
     fun postInstant(context: Context, queue: SmsQueue, event: QueuedEvent): Boolean {
         if (!allowed(context)) return false
         channel(context)
-        val cached = queue.lookupMerchant(event.counterpartyRaw)
-        val name = instantDisplayName(event.counterpartyRaw, cached)
+        val now = System.currentTimeMillis()
+        val prior = queue.findCrossSourceAlert(event.direction, event.amountPaise, event.source, now)
+        val mergedRawPayee = if (prior != null) {
+            EventDedup.mergeDisplayPayee(prior.counterpartyRaw, event.counterpartyRaw)
+        } else {
+            event.counterpartyRaw
+        }
+        val activeHash = prior?.eventHash ?: event.clientEventHash
+        val cached = queue.lookupMerchant(mergedRawPayee) ?: queue.lookupMerchant(event.counterpartyRaw)
+        val name = instantDisplayName(mergedRawPayee, cached)
         val askPaidBack = shouldAskPaidBack(event)
         val synthetic = NewPayment(
-            deviceMsgId = event.clientEventHash,
+            deviceMsgId = activeHash,
             id = 0L,
             direction = event.direction,
             amountPaise = event.amountPaise,
@@ -87,9 +100,9 @@ object Notify {
             paidBackQuestion = askPaidBack,
             category = cached?.categorySlug,
             timeUtc = event.txnTimeUtc,
-            clientEventHash = event.clientEventHash,
+            clientEventHash = activeHash,
         )
-        val notifId = instantNotificationId(event.clientEventHash)
+        val notifId = prior?.notifId ?: instantNotificationId(activeHash)
         val text = Wire.notificationText(synthetic)
         val launchIntent = Intent(context, MainActivity::class.java)
             .setAction("app.flashexpense.android.INSTANT_$notifId")
@@ -119,22 +132,24 @@ object Notify {
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(public)
+            .apply { if (prior != null) setOnlyAlertOnce(true) }
 
         if (askPaidBack) {
             builder.addAction(
                 0,
                 "Paid back",
-                quickActionIntent(context, event.clientEventHash, NotificationActionReceiver.PAYBACK_YES, notifId, 1),
+                quickActionIntent(context, activeHash, NotificationActionReceiver.PAYBACK_YES, notifId, 1),
             )
             builder.addAction(
                 0,
                 "Not paid back",
-                quickActionIntent(context, event.clientEventHash, NotificationActionReceiver.PAYBACK_NO, notifId, 2),
+                quickActionIntent(context, activeHash, NotificationActionReceiver.PAYBACK_NO, notifId, 2),
             )
         }
 
         return try {
             NotificationManagerCompat.from(context).notify(notifId, builder.build())
+            queue.recordAlert(notifId, event.direction, event.amountPaise, event.source, activeHash, mergedRawPayee, now)
             true
         } catch (_: SecurityException) {
             false

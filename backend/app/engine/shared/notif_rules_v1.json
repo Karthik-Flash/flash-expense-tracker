@@ -1,0 +1,83 @@
+{
+  "version": "notif-1.0.0",
+  "packages": {
+    "com.google.android.apps.nbu.paisa.user": { "app": "GPAY", "channel": "upi" },
+    "com.phonepe.app": { "app": "PHONEPE", "channel": "upi" },
+    "net.one97.paytm": { "app": "PAYTM", "channel": "upi" },
+    "in.org.npci.upiapp": { "app": "BHIM", "channel": "upi" },
+    "in.amazon.mShop.android.shopping": { "app": "AMAZON_PAY", "channel": "upi" },
+    "com.dreamplug.androidapp": { "app": "CRED", "channel": "upi" },
+    "com.sbi.lotusintouch": { "app": "SBI", "channel": "upi" },
+    "com.sbi.SBIFreedomPlus": { "app": "SBI", "channel": "upi" },
+    "com.snapwork.hdfc": { "app": "HDFC", "channel": "upi" },
+    "com.csam.icici.bank.imobile": { "app": "ICICI", "channel": "upi" },
+    "com.axis.mobile": { "app": "AXIS", "channel": "upi" },
+    "com.msf.kbank.mobile": { "app": "KOTAK", "channel": "upi" }
+  },
+  "reject_patterns": [
+    "\\b(?:otp|one[\\s-]?time[\\s-]?password|verification\\s+code|mpin|upi\\s+pin)\\b",
+    "\\b(?:has\\s+requested|have\\s+requested|is\\s+requesting|requested\\s+money|requested\\s+(?:rs\\.?|inr|₹)|collect\\s+request|payment\\s+request|wants\\s+to\\s+collect|approve\\s+to\\s+pay|tap\\s+to\\s+pay)\\b",
+    "\\b(?:failed|declined|unsuccessful|could\\s*n[o']t\\s+be|unable\\s+to|rejected|pending|processing|timed\\s+out|expired|cancelled|canceled|reversed|reversal)\\b",
+    "\\b(?:cashback\\s+up\\s?to|win\\s+up\\s?to|scratch\\s+card|reward\\s+unlocked|offer|pre-?approved|apply\\s+now|instant\\s+loan|bill\\s+due|is\\s+due|reminder|emi\\s+available|credit\\s+score|refer\\s+and\\s+earn)\\b",
+    "\\b(?:credit|card|spend(?:ing)?)\\s+limit\\b[^.;]{0,50}\\b(?:enhanced|increased|revised|upgraded|updated)\\b"
+  ],
+  "templates": [
+    {
+      "id": "N01_PAID_YOU",
+      "apps": ["GPAY", "PHONEPE", "PAYTM", "BHIM", "AMAZON_PAY"],
+      "type": "credit",
+      "direction": "credit",
+      "channel": "upi",
+      "regex": "^(?<payee>[^₹|]{2,80}?)\\s+paid\\s+you\\s+(?<amount>(?:(?:Rs|INR)\\.?|₹)\\s?\\d[\\d,]*(?:\\.\\d{1,2})?)\\b"
+    },
+    {
+      "id": "N02_SENT_YOU",
+      "apps": ["GPAY", "PHONEPE", "PAYTM", "BHIM", "AMAZON_PAY"],
+      "type": "credit",
+      "direction": "credit",
+      "channel": "upi",
+      "regex": "^(?<payee>[^₹|]{2,80}?)\\s+(?:has\\s+)?sent\\s+(?:you\\s+)?(?<amount>(?:(?:Rs|INR)\\.?|₹)\\s?\\d[\\d,]*(?:\\.\\d{1,2})?)\\b"
+    },
+    {
+      "id": "N03_RECEIVED_FROM",
+      "apps": ["GPAY", "PHONEPE", "PAYTM", "BHIM", "AMAZON_PAY", "CRED", "SBI", "HDFC", "ICICI", "AXIS", "KOTAK"],
+      "type": "credit",
+      "direction": "credit",
+      "channel": "upi",
+      "regex": "(?:^|\\|\\s*)(?:You\\s+)?(?:have\\s+)?[Rr]eceived\\s+(?<amount>(?:(?:Rs|INR)\\.?|₹)\\s?\\d[\\d,]*(?:\\.\\d{1,2})?)\\s+from\\s+(?<payee>[^|.!\\n]{2,80}?)(?:\\s+(?:in|to|via|using|on|into)\\b|[.,!|]|$)"
+    },
+    {
+      "id": "N04_CRED_CARD_BILL",
+      "apps": ["CRED"],
+      "type": "debit",
+      "direction": "debit",
+      "channel": "upi",
+      "hints": ["card_bill_payment"],
+      "regex": "(?:^|\\|\\s*)(?:You\\s+)?(?:[Pp]aid|[Pp]ayment\\s+of)\\s+(?<amount>(?:(?:Rs|INR)\\.?|₹)\\s?\\d[\\d,]*(?:\\.\\d{1,2})?)\\s+(?:towards|for|to)\\s+(?<payee>[^|.!\\n]{2,80}?)(?:\\s+(?:credit\\s+card|card|bill|was\\s+successful|successful)\\b|[.,!|]|$)"
+    },
+    {
+      "id": "N05_PAID_TO",
+      "apps": ["GPAY", "PHONEPE", "PAYTM", "BHIM", "AMAZON_PAY", "CRED", "SBI", "HDFC", "ICICI", "AXIS", "KOTAK"],
+      "type": "debit",
+      "direction": "debit",
+      "channel": "upi",
+      "regex": "(?:^|\\|\\s*)(?:You\\s+)?(?:have\\s+)?(?:[Pp]aid|[Ss]ent|[Tt]ransferred)\\s+(?<amount>(?:(?:Rs|INR)\\.?|₹)\\s?\\d[\\d,]*(?:\\.\\d{1,2})?)\\s+(?:to|at)\\s+(?<payee>[^|.!\\n]{2,80}?)(?:\\s+(?:from|via|using|on|successfully|was\\s+successful)\\b|[.,!|]|$)"
+    },
+    {
+      "id": "N06_PAYMENT_OF_TO",
+      "apps": ["GPAY", "PHONEPE", "PAYTM", "BHIM", "AMAZON_PAY", "CRED", "SBI", "HDFC", "ICICI", "AXIS", "KOTAK"],
+      "type": "debit",
+      "direction": "debit",
+      "channel": "upi",
+      "regex": "(?:^|\\|\\s*)[Pp]ayment\\s+of\\s+(?<amount>(?:(?:Rs|INR)\\.?|₹)\\s?\\d[\\d,]*(?:\\.\\d{1,2})?)\\s+(?:to|at)\\s+(?<payee>[^|.!\\n]{2,80}?)(?:\\s+(?:is\\s+successful|was\\s+successful|successful|completed|via|from|on)\\b|[.,!|]|$)"
+    },
+    {
+      "id": "N07_MONEY_RECEIVED_HEADLINE",
+      "apps": ["PHONEPE", "PAYTM", "BHIM", "GPAY"],
+      "type": "credit",
+      "direction": "credit",
+      "channel": "upi",
+      "regex": "(?:Money\\s+Received|Payment\\s+Received)\\s*\\|\\s*(?:You\\s+received\\s+)?(?<amount>(?:(?:Rs|INR)\\.?|₹)\\s?\\d[\\d,]*(?:\\.\\d{1,2})?)\\s+from\\s+(?<payee>[^|.!\\n]{2,80}?)(?:\\s+(?:in|to|via|on)\\b|[.,!|]|$)"
+    }
+  ]
+}
