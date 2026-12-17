@@ -1,8 +1,7 @@
-"""Write one message through the pipeline: raw -> parse result -> transaction.
+"""Write one message or structured on-device event through the pipeline.
 
-Single writer (the CLI). Every step for one message happens in the caller's
-transaction, so a commit always holds complete messages: a crash loses only
-uncommitted messages, and a re-run picks them up as new.
+Every step for one item happens in the caller's transaction, so a commit always holds
+complete rows: a crash loses only uncommitted items, and a re-run picks them up as new.
 """
 
 import re
@@ -16,13 +15,25 @@ from sqlalchemy.orm import Session
 
 from app.engine import ParsedMessage, Unknown, parse_message
 from app.engine.parsers import PARSERS, generic, parser_version
-from app.models import DuplicateCandidate, ParseResult, RawMessage, Transaction, TransactionSource
+from app.models import (
+    DuplicateCandidate,
+    IngestEvent,
+    ParseResult,
+    RawMessage,
+    Transaction,
+    TransactionSource,
+)
 from app.pipeline.dedupe import (
     CANDIDATE_RULE,
     CANDIDATE_WINDOW,
+    CROSS_SOURCE_CANDIDATE_RULE,
+    CROSS_SOURCE_WINDOW,
+    canonical_utr,
     content_hash,
+    event_key,
     is_candidate,
     normal_body,
+    payees_compatible,
     transaction_key,
 )
 
@@ -120,6 +131,7 @@ def _fields(p: ParsedMessage) -> dict:
 def txn_fields(p: ParsedMessage) -> dict:
     fields = _fields(p)
     del fields["template_id"]
+    fields["utr_norm"] = canonical_utr(p.reference, p.hints)
     return fields
 
 
@@ -185,14 +197,7 @@ def twin(
     received_at: datetime,
     origin: str | None,
 ) -> bool:
-    """The other copy of this SMS is already stored (5B-2, D-139). A phone sends the inbox
-    row, and the live SMS_RECEIVED copy only when no inbox row came, but both can arrive,
-    with a slightly different body (line breaks, spaces) or time. A copy is a twin when stored
-    messages of the same sender within 10 minutes, with the same body after normal_body(),
-    from the other way in ("live" against "inbox"; a laptop import or a phone from before
-    5B-2 counts as inbox) outnumber the ones from its own way in: then one of them still has
-    no partner. Two real messages each keep one, so a second real payment is never swallowed
-    (tests/test_phone_ingest.py)."""
+    """The other copy of this SMS is already stored (5B-2, D-139)."""
     mine = origin or "inbox"
     rows = session.execute(
         select(RawMessage.body, RawMessage.origin).where(
@@ -214,16 +219,15 @@ _ASTRAL = re.compile("[\U00010000-\U0010ffff]")
 def folded(body: str) -> str:
     """normal_body() with each character outside the basic plane (an emoji) as two U+FFFD,
     the way SMS Backup & Restore writes one."""
-    return _ASTRAL.sub("��", normal_body(body))
+    return _ASTRAL.sub("\ufffd\ufffd", normal_body(body))
 
 
 def emoji_twin(
     session: Session, owner_id: uuid.UUID, core: str, body: str, received_at: datetime
 ) -> bool:
     """Open item 5c (D-150): a laptop export writes an emoji as two U+FFFD, the phone sends
-    the emoji, so one SMS got two hashes. The same sender at the same millisecond with the same
-    text once folded is that one SMS. Only a body with an emoji or U+FFFD is checked."""
-    if "�" not in body and not _ASTRAL.search(body):
+    the emoji, so one SMS got two hashes."""
+    if "\ufffd" not in body and not _ASTRAL.search(body):
         return False
     rows = session.scalars(
         select(RawMessage.body).where(
@@ -286,8 +290,7 @@ def statement_twin(
     session: Session, owner_id: uuid.UUID, parsed: ParsedMessage, raw: RawMessage
 ) -> Transaction | None:
     """An SMS with no key match: the one active statement transaction of the same bank,
-    direction and amount within a day, if exactly one (D-120). A reference match is the
-    dedupe key itself; this covers the rows the statement gave no reference."""
+    direction and amount within a day, if exactly one (D-120)."""
     if raw.source == STATEMENT or not parsed.is_money or parsed.txn_time_utc is None:
         return None
     near = [
@@ -305,6 +308,163 @@ def statement_twin(
         and abs(t.txn_time_utc - parsed.txn_time_utc) <= timedelta(days=1)
     ]
     return near[0] if len(near) == 1 else None
+
+
+# --- UpgradePhase 1: structured on-device ingestion & 3-tier deduplication -----------------
+
+
+def _only_notification_sources(session: Session, txn_id: int) -> bool:
+    sources = set(
+        session.scalars(select(IngestEvent.source).where(IngestEvent.transaction_id == txn_id))
+    )
+    return bool(sources) and sources == {"notification"}
+
+
+def _cross_source_matches(
+    session: Session,
+    owner_id: uuid.UUID,
+    parsed: ParsedMessage,
+    utr: str | None,
+    source: str,
+) -> list[Transaction]:
+    """Tier 3: active transactions within ±3 min of the opposite source class (notification <->
+    sms), same direction & amount, compatible payees, and not two different canonical UTRs."""
+    if source not in ("sms", "notification") or parsed.txn_time_utc is None:
+        return []
+    opposite = "notification" if source == "sms" else "sms"
+    nearby = session.scalars(
+        select(Transaction).where(
+            Transaction.owner_id == owner_id,
+            Transaction.status == "active",
+            Transaction.direction == parsed.direction,
+            Transaction.amount_paise == parsed.amount_paise,
+            Transaction.txn_time_utc.between(
+                parsed.txn_time_utc - CROSS_SOURCE_WINDOW,
+                parsed.txn_time_utc + CROSS_SOURCE_WINDOW,
+            ),
+        )
+    ).all()
+    out: list[Transaction] = []
+    for t in nearby:
+        if utr and t.utr_norm and utr != t.utr_norm:
+            continue
+        if not payees_compatible(t.counterparty_raw, parsed.counterparty_raw):
+            continue
+        linked_sources = set(
+            session.scalars(select(IngestEvent.source).where(IngestEvent.transaction_id == t.id))
+        )
+        if opposite in linked_sources and source not in linked_sources:
+            out.append(t)
+    return out
+
+
+def _upgrade_from_sms(
+    session: Session, owner_id: uuid.UUID, txn: Transaction, parsed: ParsedMessage, key: str
+) -> None:
+    """SMS fields outrank notification fields when cross-source merging."""
+    fields = txn_fields(parsed)
+    for name in ("bank", "account_last4", "channel", "reference", "utr_norm", "balance_paise"):
+        if fields.get(name) is not None:
+            setattr(txn, name, fields[name])
+    if fields.get("counterparty_raw"):
+        txn.counterparty_raw = fields["counterparty_raw"]
+    if fields.get("txn_time_utc") and not parsed.time_inferred:
+        txn.txn_time_utc = fields["txn_time_utc"]
+        txn.time_inferred = False
+    if txn.dedupe_key != key and find_by_key(session, owner_id, key) is None:
+        txn.dedupe_key = key
+
+
+def _add_candidate(session: Session, id_a: int, id_b: int, rule: str) -> int:
+    a, b = sorted((id_a, id_b))
+    pair = select(DuplicateCandidate.id).where(
+        DuplicateCandidate.txn_a == a, DuplicateCandidate.txn_b == b
+    )
+    if session.scalar(pair) is None:
+        session.add(DuplicateCandidate(txn_a=a, txn_b=b, rule=rule, status="open"))
+        return 1
+    return 0
+
+
+def ingest_event(
+    session: Session,
+    owner_id: uuid.UUID,
+    client_event_hash: str,
+    source: str,
+    origin: str | None,
+    parsed: ParsedMessage,
+    received_at: datetime,
+    counts: Counts,
+) -> tuple[str, int | None]:
+    """Ingest one structured on-device parsed event (zero raw SMS body stored).
+
+    Returns (status, transaction_id) where status is 'stored', 'merged', or 'duplicate'.
+    """
+    existing = session.scalar(
+        select(IngestEvent).where(
+            IngestEvent.owner_id == owner_id,
+            IngestEvent.client_event_hash == client_event_hash,
+        )
+    )
+    if existing is not None:
+        counts.raw_duplicate += 1
+        return "duplicate", existing.transaction_id
+
+    key = event_key(parsed, source, client_event_hash)
+    if key is None:
+        counts.transactions["zero_amount"] += 1
+        return "duplicate", None
+
+    utr = canonical_utr(parsed.reference, parsed.hints)
+    txn = find_by_key(session, owner_id, key)
+    cross_ambiguous: list[Transaction] = []
+
+    if txn is not None:
+        txn.status = "active"
+        if source == "sms" and (
+            _only_notification_sources(session, txn.id) or STATEMENT in (txn.hints or ())
+        ):
+            _upgrade_from_sms(session, owner_id, txn, parsed, key)
+        counts.transactions["merged"] += 1
+        status = "merged"
+    else:
+        matches = _cross_source_matches(session, owner_id, parsed, utr, source)
+        if len(matches) == 1:
+            txn = matches[0]
+            txn.status = "active"
+            if source == "sms":
+                _upgrade_from_sms(session, owner_id, txn, parsed, key)
+            counts.transactions["merged"] += 1
+            status = "merged"
+        else:
+            cross_ambiguous = matches
+            txn = Transaction(
+                owner_id=owner_id, dedupe_key=key, status="active", **txn_fields(parsed)
+            )
+            session.add(txn)
+            session.flush()
+            counts.transactions["new"] += 1
+            counts.new_ids.append(txn.id)
+            counts.candidates += record_candidates(session, txn)
+            for other in cross_ambiguous:
+                counts.candidates += _add_candidate(
+                    session, txn.id, other.id, CROSS_SOURCE_CANDIDATE_RULE
+                )
+            status = "stored"
+
+    ev = IngestEvent(
+        owner_id=owner_id,
+        client_event_hash=client_event_hash,
+        source=source,
+        origin=origin,
+        parser_version=parsed.parser_version,
+        received_at=received_at,
+        transaction_id=txn.id,
+    )
+    session.add(ev)
+    session.flush()
+    counts.raw_new += 1
+    return status, txn.id
 
 
 def record_candidates(session: Session, txn: Transaction) -> int:
@@ -326,12 +486,6 @@ def record_candidates(session: Session, txn: Transaction) -> int:
     for other in nearby:
         if not is_candidate(txn, other):
             continue
-        a, b = sorted((txn.id, other.id))
-        pair = select(DuplicateCandidate.id).where(
-            DuplicateCandidate.txn_a == a, DuplicateCandidate.txn_b == b
-        )
-        if session.scalar(pair) is None:
-            session.add(DuplicateCandidate(txn_a=a, txn_b=b, rule=CANDIDATE_RULE, status="open"))
-            added += 1
+        added += _add_candidate(session, txn.id, other.id, CANDIDATE_RULE)
     session.flush()
     return added

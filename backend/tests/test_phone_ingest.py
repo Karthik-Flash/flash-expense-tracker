@@ -181,3 +181,248 @@ def test_an_emoji_written_as_two_replacement_characters_is_one_sms(
         str(write_backup(tmp_path / "y.xml", [("VM-HDFCBK-S", other, WHEN)])),
     )
     assert counts(db_engine) == (2, 2)
+
+
+# --- UpgradePhase 1 & 1.1: structured ingest, 3-tier dedup, and quick actions --------------
+
+
+def _event(
+    event_hash: str,
+    *,
+    source: str = "sms",
+    origin: str = "live",
+    bank: str = "HDFC",
+    direction: str = "debit",
+    amount_paise: int = 25000,
+    account_last4: str | None = "0001",
+    counterparty: str | None = "TEST CAFE",
+    reference: str | None = "612300000001",
+    utr_norm: str | None = "612300000001",
+    when=WHEN,
+    quick_action: str | None = None,
+) -> dict:
+    iso = when.isoformat().replace("+00:00", "Z")
+    return {
+        "client_event_hash": event_hash,
+        "source": source,
+        "origin": origin,
+        "bank": bank,
+        "template_id": "H01" if direction == "debit" else "H02",
+        "parser_version": "hdfc-1.3.0",
+        "type": direction,
+        "direction": direction,
+        "amount_paise": amount_paise,
+        "currency": "INR",
+        "account_last4": account_last4,
+        "channel": "upi",
+        "counterparty_raw": counterparty,
+        "reference": reference,
+        "utr_norm": utr_norm,
+        "balance_paise": None,
+        "txn_time_utc": iso,
+        "time_inferred": True,
+        "received_at_utc": iso,
+        "hints": [],
+        "quick_action": quick_action,
+    }
+
+
+def _upload_events(client, token: str, *events: dict):
+    return client.post(
+        "/api/v1/ingest/transactions",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"events": list(events)},
+    )
+
+
+def test_structured_ingest_rejects_raw_body_and_stores_zero_raw_messages(
+    client, db_engine, token
+) -> None:
+    bad = _event("a" * 64) | {"body": "Sent Rs.250 raw sms"}
+    assert _upload_events(client, token, bad).status_code == 422
+
+    ok = _upload_events(client, token, _event("a" * 64))
+    assert ok.status_code == 200
+    assert ok.json()["counts"] == {"stored": 1, "merged": 0, "duplicate": 0}
+    assert counts(db_engine) == (0, 1)  # ZERO RawMessage rows, 1 Transaction
+
+    # Replay is idempotent duplicate
+    again = _upload_events(client, token, _event("a" * 64))
+    assert again.status_code == 200
+    assert again.json()["counts"] == {"stored": 0, "merged": 0, "duplicate": 1}
+    assert counts(db_engine) == (0, 1)
+
+
+def test_tier1_and_tier3_cross_source_dedup_and_same_minute_50_rupee_safety(
+    client, db_engine, token
+) -> None:
+    from app.models import DuplicateCandidate
+
+    # Tier 1: GPAY notification + HDFC SMS with same 12-digit UTR -> 1 txn upgraded to HDFC
+    notif = _event("1" * 64, source="notification", bank="GPAY", account_last4=None)
+    sms_ev = _event("2" * 64, source="sms", bank="HDFC", account_last4="0001")
+    assert _upload_events(client, token, notif).json()["counts"]["stored"] == 1
+    res = _upload_events(client, token, sms_ev).json()
+    assert res["counts"]["merged"] == 1 and res["new_transactions"] == []
+    with sessionmaker(db_engine)() as s:
+        txns = s.scalars(select(Transaction)).all()
+        assert len(txns) == 1 and txns[0].bank == "HDFC" and txns[0].account_last4 == "0001"
+
+    # Tier 3: ref-less notification + UTR-bearing SMS within 3 min -> 1 txn upgraded with UTR
+    t2 = WHEN + timedelta(hours=1)
+    n_noref = _event(
+        "3" * 64,
+        source="notification",
+        bank="GPAY",
+        amount_paise=12000,
+        account_last4=None,
+        counterparty="Test Bakery",
+        reference=None,
+        utr_norm=None,
+        when=t2,
+    )
+    s_ref = _event(
+        "4" * 64,
+        source="sms",
+        bank="HDFC",
+        amount_paise=12000,
+        account_last4="0001",
+        counterparty="TEST BAKERY",
+        reference="612300000777",
+        utr_norm="612300000777",
+        when=t2 + timedelta(seconds=35),
+    )
+    assert _upload_events(client, token, n_noref).json()["counts"]["stored"] == 1
+    assert _upload_events(client, token, s_ref).json()["counts"]["merged"] == 1
+    with sessionmaker(db_engine)() as s:
+        bakery = s.scalar(select(Transaction).where(Transaction.amount_paise == 12000))
+        assert bakery.bank == "HDFC" and bakery.utr_norm == "612300000777"
+
+    # Two legitimate identical ₹50 ref-less payments in the exact same minute -> 2 transactions
+    t3 = WHEN + timedelta(hours=2)
+    p1 = _event(
+        "5" * 64,
+        source="sms",
+        amount_paise=5000,
+        counterparty="TEA STALL",
+        reference=None,
+        utr_norm=None,
+        when=t3,
+    )
+    p2 = _event(
+        "6" * 64,
+        source="sms",
+        amount_paise=5000,
+        counterparty="TEA STALL",
+        reference=None,
+        utr_norm=None,
+        when=t3 + timedelta(seconds=20),
+    )
+    assert _upload_events(client, token, p1, p2).json()["counts"]["stored"] == 2
+
+    # Ambiguous Tier 3 (>1 notification match in 3 min) -> creates DuplicateCandidate, no auto-merge
+    t4 = WHEN + timedelta(hours=3)
+    n_a = _event(
+        "7" * 64,
+        source="notification",
+        bank="GPAY",
+        amount_paise=7500,
+        account_last4=None,
+        counterparty="SNACK SHOP",
+        reference=None,
+        utr_norm=None,
+        when=t4,
+    )
+    n_b = _event(
+        "8" * 64,
+        source="notification",
+        bank="GPAY",
+        amount_paise=7500,
+        account_last4=None,
+        counterparty="SNACK SHOP",
+        reference=None,
+        utr_norm=None,
+        when=t4 + timedelta(seconds=30),
+    )
+    s_amb = _event(
+        "9" * 64,
+        source="sms",
+        bank="HDFC",
+        amount_paise=7500,
+        account_last4="0001",
+        counterparty="SNACK SHOP",
+        reference="612300000888",
+        utr_norm="612300000888",
+        when=t4 + timedelta(seconds=45),
+    )
+    assert _upload_events(client, token, n_a, n_b).json()["counts"]["stored"] == 2
+    assert _upload_events(client, token, s_amb).json()["counts"]["stored"] == 1
+    with sessionmaker(db_engine)() as s:
+        cands = s.scalars(
+            select(DuplicateCandidate).where(DuplicateCandidate.rule == "cross_source_3min")
+        ).all()
+        assert len(cands) == 2
+
+
+def test_quick_actions_atomic_and_device_endpoint_with_isolation(client, db_engine, token) -> None:
+    import uuid
+
+    from app.models import TxnDerived
+
+    # 1. Attached quick_action on upload marks credit as owner-confirmed payback immediately
+    ev_yes = _event(
+        "c" * 64,
+        direction="credit",
+        amount_paise=15000,
+        counterparty="test.friend@okaxis",
+        reference="612300000901",
+        utr_norm="612300000901",
+        quick_action="payback_yes",
+    )
+    ans = _upload_events(client, token, ev_yes).json()
+    (item,) = ans["new_transactions"]
+    assert item["role"] == "payback" and item["paid_back_question"] is False
+
+    # 2. Separate POST /api/v1/ingest/actions for already-uploaded credit + Idempotency-Key
+    ev_later = _event(
+        "d" * 64,
+        direction="credit",
+        amount_paise=20000,
+        counterparty="test.friend2@okaxis",
+        reference="612300000902",
+        utr_norm="612300000902",
+        when=WHEN + timedelta(minutes=5),
+    )
+    created = _upload_events(client, token, ev_later).json()["new_transactions"][0]
+    assert created["paid_back_question"] is True
+
+    op_key = str(uuid.uuid4())
+    r1 = client.post(
+        "/api/v1/ingest/actions",
+        headers={"Authorization": f"Bearer {token}", "Idempotency-Key": op_key},
+        json={"client_event_hash": "d" * 64, "action": "payback_no"},
+    )
+    r2 = client.post(
+        "/api/v1/ingest/actions",
+        headers={"Authorization": f"Bearer {token}", "Idempotency-Key": op_key},
+        json={"client_event_hash": "d" * 64, "action": "payback_no"},
+    )
+    assert r1.status_code == r2.status_code == 200 and r1.json() == r2.json()
+
+    # Cross-user device isolation: Device B cannot act on User A's client_event_hash!
+    token_b = register(client, "user-b").json()["token"]
+    r_b = client.post(
+        "/api/v1/ingest/actions",
+        headers={"Authorization": f"Bearer {token_b}", "Idempotency-Key": str(uuid.uuid4())},
+        json={"client_event_hash": "d" * 64, "action": "payback_yes"},
+    )
+    assert r_b.status_code == 404
+
+    # Trigger recompute via snapshot read and verify role became ignored (not_paid_back)
+    with sessionmaker(db_engine)() as s:
+        from app.api import ops
+
+        owner_a = s.scalar(select(Transaction.owner_id).where(Transaction.id == created["id"]))
+        ops.ensure_fresh(s, owner_a)
+        derived = s.get(TxnDerived, created["id"])
+        assert derived.role == "ignored" and derived.role_basis == "owner"

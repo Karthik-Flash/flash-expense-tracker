@@ -7,7 +7,15 @@ from types import SimpleNamespace
 import pytest
 
 from app.engine import ParsedMessage
-from app.pipeline.dedupe import content_hash, epoch_ms, is_candidate, transaction_key
+from app.pipeline.dedupe import (
+    canonical_utr,
+    content_hash,
+    epoch_ms,
+    event_key,
+    is_candidate,
+    payees_compatible,
+    transaction_key,
+)
 
 T = datetime(2026, 1, 5, 6, 30, 0, 123000, tzinfo=UTC)
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -117,3 +125,40 @@ def test_mandate_reference_never_merges_monthly_charges() -> None:
     assert transaction_key(charge, "jan") == transaction_key(
         dataclasses.replace(charge, reference=None), "jan"
     )
+
+
+def test_canonical_utr_and_bank_agnostic_tier1_key() -> None:
+    assert canonical_utr("612300000001") == "612300000001"
+    assert canonical_utr("UPI/612300000001/P2M") == "612300000001"
+    assert canonical_utr("hdfcn520260105123456") == "HDFCN520260105123456"
+    assert canonical_utr("123456") is None  # short card auth code: never Tier 1 UTR
+    assert canonical_utr("612300000001", ("mandate_reference",)) is None
+
+    # Same canonical UTR across different bank codes (SMS "HDFC" vs notification "GPAY") merges!
+    sms_txn = dataclasses.replace(MONEY, bank="HDFC", reference="612300000001")
+    notif_txn = dataclasses.replace(MONEY, bank="GPAY", reference="612300000001")
+    assert event_key(sms_txn, "sms", "h1") == event_key(notif_txn, "notification", "h2")
+    assert transaction_key(sms_txn, "r1") == event_key(notif_txn, "notification", "h2")
+
+    # Opposite direction with same UTR stays separate (for ST_reference / RF_same_utr).
+    credit_same_utr = dataclasses.replace(sms_txn, type="credit", direction="credit")
+    assert event_key(sms_txn, "sms", "h1") != event_key(credit_same_utr, "sms", "h2")
+
+
+def test_two_refless_50_rupee_payments_same_minute_stay_distinct() -> None:
+    p = dataclasses.replace(
+        MONEY,
+        amount_paise=5000,
+        reference=None,
+        hints=("generic",),
+        time_inferred=True,
+    )
+    assert event_key(p, "sms", "occ-0-hash") != event_key(p, "sms", "occ-1-hash")
+    assert transaction_key(p, "raw-1") != transaction_key(p, "raw-2")
+
+
+def test_payees_compatible_for_cross_source_matching() -> None:
+    assert payees_compatible("TEST CAFE", "Test Cafe")
+    assert payees_compatible("TEST CAFE", None)
+    assert payees_compatible("SWIGGY", "swiggy.food@okicici")
+    assert not payees_compatible("TEST CAFE", "METRO PHARMACY")

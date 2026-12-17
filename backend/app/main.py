@@ -67,7 +67,7 @@ class BodyLimit:
 app = FastAPI(title="Flash Expense Tracker", version=__version__, debug=False)
 app.add_middleware(BodyLimit)  # innermost of these: CORS still wraps its 413
 app.add_middleware(CORSMiddleware, **cors_options(settings.cors_origin_list))
-app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(RequestLog, router_app=app)  # outermost: sees CORS answers too
 app.include_router(health.router)
 app.include_router(v1.router)
