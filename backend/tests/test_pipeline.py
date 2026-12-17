@@ -196,7 +196,8 @@ def test_i4_reparse_after_version_bump(
     counts = run_reparse(factory)
     hdfc_raws = count(factory, RawMessage, RawMessage.sender_core.in_(["HDFCBK", "HDFCBN"]))
     assert counts.reparsed == dry.reparsed == hdfc_raws  # the app sender stays at "none"
-    assert counts.transactions["new"] == 2  # the two H17 messages now parse
+    # With generic fallback, H17 already parsed via generic-1.1.0 and upgrades in place to H17.
+    assert counts.transactions["updated"] >= 2
 
     # Nothing deleted; one new result per reparsed message; ids stable per event.
     assert count(factory, RawMessage) == raws
@@ -377,10 +378,13 @@ def test_batch_row_records_versions_counts_and_fingerprint(
     with factory() as s:
         batch = s.get(ImportBatch, batch_id)
     assert batch.status == "done" and batch.finished_at >= batch.started_at
+    from app.engine.parsers import generic as gen_mod
+    from app.engine.parsers import sbi as sbi_mod
+
     assert batch.parser_versions == {
         "HDFC": HDFC.version,
-        "SBI": "sbi-1.0.0",
-        "other banks": "generic-1.0.0",
+        "SBI": sbi_mod.VERSION,
+        "other banks": gen_mod.GENERIC_VERSION,
     }
     assert re.fullmatch(r"[0-9a-f]{64}", batch.input_fingerprint)
     assert backup.name not in batch.input_fingerprint

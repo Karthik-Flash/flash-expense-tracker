@@ -130,14 +130,14 @@
     "sender": "HDFCBK",
     "body": "Transaction Reversed!On HDFC Bank DEBIT/ATM Card xx0002 Amt: Rs.77 By TEST MERCHANT* PA0000000000001 On 2026-01-10:16:00:00",
     "received_at": "2026-01-10T10:30:05Z",
-    "expected": {"type": "refund", "amount_paise": 7700, "direction": "credit", "account_last4": "0002", "channel": "debit_card", "counterparty_raw": "TEST MERCHANT", "reference": "PA0000000000001", "balance_paise": null, "txn_time_utc": "2026-01-10T10:30:00Z", "time_inferred": false}
+    "expected": {"type": "credit", "amount_paise": 7700, "direction": "credit", "account_last4": "0002", "channel": "debit_card", "counterparty_raw": "TEST MERCHANT", "reference": "PA0000000000001", "balance_paise": null, "txn_time_utc": "2026-01-10T10:30:00Z", "time_inferred": false}
   },
   {
     "id": "hdfc-H10-card-reversal-2",
     "sender": "HDFCBK",
     "body": "Transaction Reversed!On HDFC Bank DEBIT/ATM Card xx0002 Amt: Rs.1,200.00 By TEST STORE* PA0000000000002 On 2026-01-11:09:00:00",
     "received_at": "2026-01-11T03:30:05Z",
-    "expected": {"type": "refund", "amount_paise": 120000, "direction": "credit", "account_last4": "0002", "channel": "debit_card", "counterparty_raw": "TEST STORE", "reference": "PA0000000000002", "balance_paise": null, "txn_time_utc": "2026-01-11T03:30:00Z", "time_inferred": false}
+    "expected": {"type": "credit", "amount_paise": 120000, "direction": "credit", "account_last4": "0002", "channel": "debit_card", "counterparty_raw": "TEST STORE", "reference": "PA0000000000002", "balance_paise": null, "txn_time_utc": "2026-01-11T03:30:00Z", "time_inferred": false}
   },
   {
     "id": "hdfc-H11-atm-withdrawal-1",

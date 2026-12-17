@@ -26,7 +26,7 @@ def value(result: ParsedMessage, name: str):
 def test_fixture_parses_to_expected_fields(fx: dict) -> None:
     result = parse_message(fx["sender"], fx["body"], datetime.fromisoformat(fx["received_at"]))
     assert isinstance(result, ParsedMessage), result
-    assert (result.bank, result.parser_version) == ("SBI", "sbi-1.0.0")
+    assert (result.bank, result.parser_version) == ("SBI", PARSER.version)
     assert {k: value(result, k) for k in fx["expected"]} == fx["expected"]
     assert result.hints == ()  # a dedicated parser: no "check" flag in the app
     assert len(PARSER.matching(fx["body"])) == 1
@@ -79,20 +79,10 @@ REFUSED = [
         "other",
     ),
     (
-        "Rs.499.00 spent on your SBI Credit Card ending 7733 at TESTMART on 10/03/26.",
-        "generic_unsure",
-        "card_no_template",
-    ),
-    (
-        "Rs.499.00 spent on your SBI Debit Card ending 4821 at TESTMART on 10/03/26.",
-        "generic_unsure",
-        "card_no_template",
-    ),
-    (
         "Amount of Rs.50,000.00 disbursed from SBI Loan A/c No XXXXX9001 on 10Mar26. For TEST "
         "COLLEGE",
         "generic_unsure",
-        "no_template",
+        "no_verb",
     ),
 ]
 
@@ -100,6 +90,22 @@ REFUSED = [
 @pytest.mark.parametrize(("body", "reason", "detail"), REFUSED)
 def test_what_no_template_reads_is_refused_with_a_reason(body, reason, detail) -> None:
     assert parse_message("VM-SBIINB", body, WHEN) == Unknown(reason, "SBI", detail)
+
+
+def test_sbi_card_messages_fall_back_to_generic_with_distinct_channels() -> None:
+    cc = parse_message(
+        "VM-SBICRD-S",
+        "Rs.499.00 spent on your SBI Credit Card ending 7733 at TESTMART on 10/03/26.",
+        WHEN,
+    )
+    dc = parse_message(
+        "VM-SBIINB-S",
+        "Rs.499.00 spent on your SBI Debit Card ending 4821 at TESTMART on 10/03/26.",
+        WHEN,
+    )
+    assert isinstance(cc, ParsedMessage) and cc.channel == "credit_card" and "generic" in cc.hints
+    assert isinstance(dc, ParsedMessage) and dc.channel == "debit_card" and "generic" in dc.hints
+    assert cc.bank == dc.bank == "SBI" and cc.amount_paise == dc.amount_paise == 49900
 
 
 def test_foreign_currency_and_a_naive_time() -> None:
@@ -110,6 +116,12 @@ def test_foreign_currency_and_a_naive_time() -> None:
 
 
 def test_a_credit_card_spend_is_never_a_debit_card_spend() -> None:
+    cc = parse_message(
+        "VM-SBICRD-S",
+        "Rs.499.00 spent on your SBI Credit Card ending 7733 at TESTMART on 10/03/26.",
+        WHEN,
+    )
+    assert isinstance(cc, ParsedMessage) and cc.channel == "credit_card"
     for body, *_ in REFUSED:
         result = parse_message("VM-SBIINB", body, WHEN)
         assert not (isinstance(result, ParsedMessage) and result.channel == "debit_card")

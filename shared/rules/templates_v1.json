@@ -1,0 +1,394 @@
+{
+  "_": "Declarative bank SMS templates shared by Python (backend/app/engine) and Kotlin (ParserEngine.kt). Synced via scripts/sync_rules.py. Patterns match whitespace-normalised bodies with fullmatch. Named groups use Python (?P<name>...) syntax; Kotlin converts '(?P<' to '(?<' on load.",
+  "schema_version": 1,
+  "rules_version": "rules-1.0.0",
+  "parts": {
+    "<AMT>": "(?P<amount>(?:(?:Rs|INR)\\.?|\\u20b9) ?[\\d,]+(?:\\.\\d+)?)",
+    "<BAL>": "(?P<bal>(?:(?:Rs|INR)\\.?|\\u20b9) ?[\\d,]+(?:\\.\\d+)?)",
+    "<RAW_AMT>": "(?:(?:Rs|INR)\\.?|\\u20b9) ?[\\d,]+(?:\\.\\d+)?",
+    "<MASK>": "[*Xx]*",
+    "<L4>": "[*Xx]*(?P<last4>\\d{4})",
+    "<CARD>": "[*Xx]*(?P<card>\\d{4})",
+    "<DT>": "(?P<dt>\\d{4}-\\d{2}-\\d{2}:\\d{2}:\\d{2}:\\d{2})",
+    "<D_SLASH2>": "(?P<date>\\d{2}/\\d{2}/\\d{2})",
+    "<D_SLASH4>": "(?P<date>\\d{2}/\\d{2}/\\d{4})",
+    "<D_DASH2>": "(?P<date>\\d{2}-\\d{2}-\\d{2})",
+    "<D_MON>": "(?P<date>\\d{2}-[A-Za-z]{3}-(?:\\d{4}|\\d{2}))",
+    "<DATE>": "(?P<date>\\d{4}-\\d{2}-\\d{2}|\\d{2}[-/]\\d{2}[-/](?:\\d{4}|\\d{2})|\\d{2}-[A-Za-z]{3}-(?:\\d{4}|\\d{2}))",
+    "<NUM4>": "[*Xx]*\\d*(?P<last4>\\d{4})",
+    "<SBI_AMT>": "(?:(?:Rs|INR)\\.? ?|\\u20b9 ?)?(?P<amount>\\d[\\d,]*(?:\\.\\d{1,2})?)",
+    "<SBI_BAL>": "(?:(?:Rs|INR)\\.? ?|\\u20b9 ?)?(?P<bal>\\d[\\d,]*(?:\\.\\d{1,2})?)",
+    "<SBI_MASK>": "[Xx*]*(?P<last4>\\d{4})",
+    "<SBI_OTHER_ACCT>": "[Xx*]*\\d{3,}",
+    "<SBI_DATE>": "\\d{1,2}[-/ ]?(?:[A-Za-z]{3}|\\d{1,2})[-/ ]?\\d{2,4}",
+    "<SBI_REF>": "(?P<ref>[A-Za-z0-9]{6,})",
+    "<SBI_PARTY>": "(?P<party>.+?)"
+  },
+  "banks": {
+    "HDFC": {
+      "version": "hdfc-1.3.0",
+      "case_insensitive": false,
+      "info_fallback": "H_INFO",
+      "foreign_currency": [
+        "^Spent (?!INR\\b)[A-Z]{3} ?\\d"
+      ],
+      "refuse_patterns": [],
+      "templates": [
+        {
+          "id": "H01",
+          "pattern": "Sent <AMT> From HDFC Bank A/C <L4> To (?P<party>.+?) On <D_SLASH2> Ref (?P<ref>\\d+) Not You\\? Call \\S+ BLOCK UPI to \\S+",
+          "type": "debit",
+          "channel": "upi",
+          "hints": []
+        },
+        {
+          "id": "H02",
+          "pattern": "Credit Alert! <AMT> credited to HDFC Bank A/c <L4> on <D_DASH2> from VPA (?P<vpa>\\S+) \\(UPI (?P<ref>\\d+)\\)",
+          "type": "credit",
+          "channel": "upi",
+          "hints": []
+        },
+        {
+          "id": "H03",
+          "pattern": "Spent <AMT> From HDFC Bank Card <CARD> At (?P<party>.+?) On <DT> Bal <BAL> Not You\\? Call \\S+ BLOCK DC (?P<card2>\\d{4}) to \\S+",
+          "type": "debit",
+          "channel": "debit_card",
+          "hints": []
+        },
+        {
+          "id": "H04",
+          "pattern": "Notice! 1\\. Forex Markup fee applies to your HDFC Bank Debit Card International payment 2\\. Final txn amount may change based on forex rate on the settlement date\\.?",
+          "type": "other_info",
+          "channel": "debit_card",
+          "hints": ["forex_notice"]
+        },
+        {
+          "id": "H05",
+          "pattern": "Payment Successful! <AMT> from A/c <L4> to (?P<party>.+?) via HDFC Bank NetBanking\\. Not you\\?Call \\S+",
+          "type": "debit",
+          "channel": "netbanking",
+          "hints": []
+        },
+        {
+          "id": "H06",
+          "pattern": "Amt Deducted! <AMT> from your HDFC Bank A/c <L4> for Money Transfer via HDFC Bank Online Banking\\. Not you\\?Call \\S+ BLOCK OB to \\S+",
+          "type": "debit",
+          "channel": "netbanking",
+          "hints": []
+        },
+        {
+          "id": "H07",
+          "pattern": "HDFC Bank: You have successfully set the UPI Pin for your HDFC Bank A/c No\\. <L4>\\. Not You\\? Call \\S+ or SMS BLOCK UPI to \\S+",
+          "type": "other_info",
+          "channel": null,
+          "hints": []
+        },
+        {
+          "id": "H08",
+          "pattern": "AutoPay \\(E-mandate\\) Success! For (?P<party>.+?) Txn Amt:<AMT> Dt:<D_SLASH4> Via:HDFC Bank DC (?P<card>\\d{4}) SI Hub ID: (?P<ref>\\S+) TnC",
+          "type": "debit",
+          "channel": "e_mandate",
+          "hints": ["mandate_reference"]
+        },
+        {
+          "id": "H09",
+          "pattern": "Biometric [^\\s!]+! You have enabled your biometric \\S+ for HDFC Bank App\\. Not you\\? Call \\S+",
+          "type": "other_info",
+          "channel": null,
+          "hints": []
+        },
+        {
+          "id": "H10",
+          "pattern": "Transaction Reversed!On HDFC Bank DEBIT/ATM Card <CARD> Amt: <AMT> By (?P<party>.+?)(?:\\* (?P<ref>\\S+))? On <DT>",
+          "type": "credit",
+          "channel": "debit_card",
+          "hints": ["reversal"]
+        },
+        {
+          "id": "H11",
+          "pattern": "Withdrawn <AMT> From HDFC Bank Card <CARD> At (?P<party>.+?) On <DT> Bal <BAL> Not You\\? Call \\S+ BLOCK DC (?P<card2>\\d{4}) to \\S+",
+          "type": "debit",
+          "channel": "atm",
+          "hints": []
+        },
+        {
+          "id": "H12",
+          "pattern": "Alert: <AMT> will be debited on <D_SLASH4> from HDFC Bank Card <CARD> for (?P<party>.+?) ID:(?P<ref>\\S+) Act:\\S+",
+          "type": "upcoming_debit",
+          "channel": "e_mandate",
+          "hints": []
+        },
+        {
+          "id": "H13",
+          "pattern": "AutoPay \\(E-mandate\\) Success! For (?P<party>.+?) Txn Amt:<AMT> Dt:<D_SLASH4> Via:HDFC Bank DC (?P<card>\\d{4}) Mandate ID: (?P<ref>\\S+) Not You\\? To Block\\+Reissue Call \\S+ BLOCK DC (?P<card2>\\d{4}) to \\S+",
+          "type": "debit",
+          "channel": "e_mandate",
+          "hints": ["mandate_reference"]
+        },
+        {
+          "id": "H14",
+          "pattern": "HDFCBANK UPDATE: Your FD No <L4> has been pre maturely liquidated for <AMT> on <D_MON>",
+          "type": "credit",
+          "channel": "fd",
+          "hints": []
+        },
+        {
+          "id": "H15",
+          "pattern": "Mandate Set <AMT> For (?P<party>.+?) From HDFC Bank A/c <L4> UMN: (?P<ref>\\S+) Not you\\? Call \\S+",
+          "type": "mandate",
+          "channel": "upi",
+          "hints": []
+        },
+        {
+          "id": "H16",
+          "pattern": "Amt Deducted! <AMT> from your HDFC Bank A/c <L4> for NEFT transaction via HDFC Bank Online Banking\\.? Not you\\?Call \\S+ BLOCK OB to \\S+",
+          "type": "debit",
+          "channel": "neft",
+          "hints": []
+        },
+        {
+          "id": "H17",
+          "pattern": "UPI Mandate: Sent <AMT> from HDFC Bank A/c <NUM4> To (?P<party>.+?) <DATE> Ref (?P<ref>\\S+) Not You\\? Call \\S+ BLOCK UPI to \\S+",
+          "type": "debit",
+          "channel": "upi",
+          "hints": ["autopay"]
+        },
+        {
+          "id": "H18",
+          "pattern": "AutoPay Active! For (?P<party>.+?) Starting:<DATE> Mandate ID:(?P<ref>\\S+) On HDFC Bank Card <CARD> Manage: \\S+ TnC",
+          "type": "mandate",
+          "channel": "e_mandate",
+          "hints": []
+        },
+        {
+          "id": "H19",
+          "pattern": "Update: <AMT> UPI mandate to (?P<party>.+?) has been cancelled from HDFC Bank A/c <L4>\\. UMN: (?P<ref>\\S+)",
+          "type": "mandate",
+          "channel": "upi",
+          "hints": ["mandate_cancelled"]
+        },
+        {
+          "id": "H20",
+          "pattern": "Alert! Your FD No\\.<L4> is prematurely liquidated and funds are transferred to your HDFC Bank A/c <MASK>\\d{4}\\. Not you\\?Call \\S+",
+          "type": "other_info",
+          "channel": "fd",
+          "hints": ["fd_closure"]
+        },
+        {
+          "id": "H21",
+          "pattern": "HDFC Bank MF a/c - <L4>\\. You have placed a SUBSCRIPTION order in (?P<party>.+?) for <AMT> on <DATE>\\.",
+          "type": "other_info",
+          "channel": null,
+          "hints": ["mf_order"]
+        },
+        {
+          "id": "N01",
+          "pattern": "Spent <AMT> On HDFC Bank Card <CARD> At (?P<party>.+?) On <DT> Not You\\? To Block\\+Reissue Call \\S+ BLOCK CC (?P<card2>\\d{4}) to \\S+",
+          "type": "debit",
+          "channel": "credit_card",
+          "hints": []
+        },
+        {
+          "id": "N02",
+          "pattern": "DEAR CARDMEMBER, PAYMENT OF <AMT> RECEIVED TOWARDS YOUR CREDIT CARD ENDING <CARD> ON <D_MON>\\. YOUR AVAILABLE LIMIT IS <RAW_AMT>",
+          "type": "credit",
+          "channel": "credit_card",
+          "hints": ["card_bill_payment"]
+        },
+        {
+          "id": "N03",
+          "pattern": "Update! <AMT> deposited in HDFC Bank A/c <L4> on <D_MON> for NEFT Cr-[A-Z0-9]+-(?P<party>.+?)-[*Xx\\d]+-(?P<ref>[A-Z0-9]+)\\. ?Avl bal <BAL>\\. Cheque deposits in A/C are subject to clearing",
+          "type": "credit",
+          "channel": "neft",
+          "hints": []
+        },
+        {
+          "id": "N04",
+          "pattern": "<AMT> credited to a/c <L4> on <D_DASH2> by a/c linked to mobile \\S+ \\(IMPS Ref No\\. (?P<ref>\\d+)\\)",
+          "type": "credit",
+          "channel": "imps",
+          "hints": []
+        },
+        {
+          "id": "N05",
+          "pattern": "IMPS of <AMT> sent from A/c <L4> to (?P<party>.+?) A/c [*Xx\\d]+ on <D_DASH2>\\. Ref (?P<ref>\\d+)",
+          "type": "debit",
+          "channel": "imps",
+          "hints": []
+        },
+        {
+          "id": "N06",
+          "pattern": "EMI of <AMT> for Loan A/c [*Xx\\d]+ has been debited from your HDFC Bank A/c <L4> on <D_DASH2>",
+          "type": "debit",
+          "channel": "emi",
+          "hints": []
+        },
+        {
+          "id": "N07",
+          "pattern": "<AMT> debited from A/c <L4> on <D_DASH2> towards ACH D- (?P<party>.+?)-(?P<ref>\\d+)\\. Avl bal <BAL>",
+          "type": "debit",
+          "channel": "nach",
+          "hints": []
+        },
+        {
+          "id": "N08",
+          "pattern": "<AMT> refund credited to HDFC Bank A/c <L4> from (?P<party>.+?) on <D_DASH2> \\(UPI Ref (?P<ref>\\d+)\\)",
+          "type": "refund",
+          "channel": "upi",
+          "hints": []
+        },
+        {
+          "id": "N09",
+          "pattern": "Cash deposit of <AMT> in A/c <L4> on <D_DASH2> at (?P<party>.+?)\\. Avl bal <BAL>",
+          "type": "credit",
+          "channel": "cash",
+          "hints": []
+        },
+        {
+          "id": "N10",
+          "pattern": "(?P<party>.+?) has requested money from you on HDFC Bank MobileBanking\\. On approving, <AMT> will be debited from your A/c - HDFC Bank\\. Collect ID: (?P<ref>\\d+)",
+          "type": "collect_request",
+          "channel": "upi",
+          "hints": []
+        },
+        {
+          "id": "N11",
+          "pattern": "Available Bal in HDFC Bank A/c <L4> as on <D_MON> is <BAL>\\. Cheques are subject to clearing",
+          "type": "balance_info",
+          "channel": null,
+          "hints": []
+        },
+        {
+          "id": "N12",
+          "pattern": "Transaction of <AMT> on HDFC Bank Card <CARD> at (?P<party>.+?) declined due to .+\\.",
+          "type": "card_alert",
+          "channel": "debit_card",
+          "hints": []
+        },
+        {
+          "id": "N13",
+          "pattern": "HDFC Bank never asks for OTP, PIN or card details over a call\\. Do not share them with anyone\\. Beware of fraud\\.",
+          "type": "fraud_warning",
+          "channel": null,
+          "hints": []
+        }
+      ]
+    },
+    "SBI": {
+      "version": "sbi-1.1.0",
+      "case_insensitive": true,
+      "info_fallback": null,
+      "foreign_currency": [],
+      "refuse_patterns": [
+        {
+          "reason": "hold",
+          "pattern": "\\bhold for\\b"
+        },
+        {
+          "reason": "deposit_notice",
+          "pattern": "\\b(?:TDR|STDR)\\b.*\\bcreated\\b"
+        }
+      ],
+      "templates": [
+        {
+          "id": "S01",
+          "pattern": "Dear UPI user A/C <SBI_MASK> debited by <SBI_AMT> on date <SBI_DATE> trf to <SBI_PARTY> Refno <SBI_REF>\\.? If not u\\? call.*",
+          "type": "debit",
+          "channel": "upi",
+          "hints": []
+        },
+        {
+          "id": "S02",
+          "pattern": "Dear SBI User, your A/c <SBI_MASK>-credited by <SBI_AMT> on <SBI_DATE> transfer from <SBI_PARTY> Ref No <SBI_REF> -SBI",
+          "type": "credit",
+          "channel": "upi",
+          "hints": []
+        },
+        {
+          "id": "S03",
+          "pattern": "Dear Customer, Your A/C <SBI_MASK> has a debit by transfer of <SBI_AMT> on <SBI_DATE>\\. Avl Bal <SBI_BAL>\\.?-SBI",
+          "type": "debit",
+          "channel": null,
+          "hints": []
+        },
+        {
+          "id": "S04",
+          "pattern": "Dear Customer, ?Your A/C <SBI_MASK> has a credit by Transfer of <SBI_AMT> on <SBI_DATE> by <SBI_PARTY>\\. Avl Bal <SBI_BAL>\\.?(?: Download YONO)? ?-SBI",
+          "type": "credit",
+          "channel": null,
+          "hints": []
+        },
+        {
+          "id": "S05",
+          "pattern": "Dear Customer, ?Your A/C <SBI_MASK> has a credit by (?!Transfer of )<SBI_PARTY> of <SBI_AMT> on <SBI_DATE>\\. Avl Bal <SBI_BAL>\\.?(?: Download YONO)? ?-SBI",
+          "type": "credit",
+          "channel": null,
+          "hints": []
+        },
+        {
+          "id": "S06",
+          "pattern": "Your A/C <SBI_MASK> has credit for (?P<ref>UPI/\\S+?) of <SBI_AMT> on <SBI_DATE>\\. Avl Bal <SBI_BAL>\\.?-SBI",
+          "type": "credit",
+          "channel": "upi",
+          "hints": []
+        },
+        {
+          "id": "S07",
+          "pattern": "Dear Customer, Your NEFT of <SBI_AMT> with UTR <SBI_REF> DTD <SBI_DATE> credited to Beneficiary AC NO\\. ?<SBI_OTHER_ACCT> at .+? on <SBI_DATE> at \\d{1,2}:\\d{2}(?::\\d{2})? ?(?:AM|PM)?\\.? ?-SBI",
+          "type": "debit",
+          "channel": "neft",
+          "hints": []
+        },
+        {
+          "id": "S08",
+          "pattern": "Your A/C <SBI_MASK> Credited <SBI_AMT> on <SBI_DATE> -Deposit by transfer from <SBI_PARTY>\\. Avl Bal <SBI_BAL>-SBI",
+          "type": "credit",
+          "channel": null,
+          "hints": []
+        },
+        {
+          "id": "S09",
+          "pattern": "Your A/?C <SBI_MASK> Debited <SBI_AMT> on <SBI_DATE> -<SBI_PARTY>\\.? Avl Bal <SBI_BAL>\\.?-SBI",
+          "type": "debit",
+          "channel": null,
+          "hints": []
+        },
+        {
+          "id": "S10",
+          "pattern": "Dear Customer, Your a/c no\\. <SBI_MASK> is credited by <SBI_AMT> on <SBI_DATE> by a/c linked to mobile \\S+?-<SBI_PARTY> \\(IMPS Ref no <SBI_REF>\\)\\.? ?If not done by you, call .*-SBI",
+          "type": "credit",
+          "channel": "imps",
+          "hints": []
+        },
+        {
+          "id": "S11",
+          "pattern": "Dear Customer, <SBI_AMT> credited to your A/c No <SBI_MASK> on <SBI_DATE> through NEFT with UTR <SBI_REF> by <SBI_PARTY>, INFO: .*-SBI",
+          "type": "credit",
+          "channel": "neft",
+          "hints": []
+        },
+        {
+          "id": "S12",
+          "pattern": "Dear Customer, Your a/c no\\. <SBI_MASK> is debited for <SBI_AMT> on <SBI_DATE> and a/c <SBI_OTHER_ACCT> credited \\(IMPS Ref no <SBI_REF>\\)\\.? ?-SBI",
+          "type": "debit",
+          "channel": "imps",
+          "hints": []
+        },
+        {
+          "id": "S13",
+          "pattern": "Dear Customer, Thx for INB txn of <SBI_AMT> frm A/c <SBI_MASK> ref# <SBI_REF> on <SBI_DATE>\\. If not done, .*",
+          "type": "debit",
+          "channel": "netbanking",
+          "hints": []
+        },
+        {
+          "id": "S14",
+          "pattern": "Dear Customer, SBCollect Txn <SBI_REF> dtd \\S+ <SBI_AMT> for <SBI_PARTY> is successful\\.? ?-SBI",
+          "type": "debit",
+          "channel": "netbanking",
+          "hints": []
+        }
+      ]
+    }
+  }
+}

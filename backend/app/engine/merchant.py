@@ -28,7 +28,7 @@ from functools import cache
 from pathlib import Path
 from typing import Literal
 
-MERCHANT_VERSION = "merchant-1.1.1"
+MERCHANT_VERSION = "merchant-1.2.0"
 
 Kind = Literal["business", "person", "unsure", "none"]
 Confidence = Literal["high", "low"]
@@ -47,7 +47,19 @@ PARSER_CHANNELS: dict[str, Channel] = {
     "nach": "autopay",  # ACH debit: always against a mandate
 }
 
-GATEWAY_PREFIXES = ("paytm", "raz", "pyu", "cca")  # only when followed by "*"
+GATEWAY_PREFIXES = (
+    "paytm",
+    "raz",
+    "rzp",
+    "pyu",
+    "cca",
+    "bharatpe",
+    "phonepe",
+    "cashfree",
+    "billdesk",
+    "pinelabs",
+    "juspay",
+)  # only when followed by "*"
 HONORIFICS = frozenset("mr mrs ms dr shri smt".split())
 # Whole tokens only. Never a word of one or two letters, and never a word that
 # is also a common Indian given name or surname.
@@ -76,9 +88,15 @@ BUSINESS_WORDS = frozenset(
     bank finance insurance
     """.split()
 )
-# UPI handles (the part after "@"). Consumer apps' handles are a person signal;
-# business handles a business signal, like a merchant-style local part.
-CONSUMER_HANDLES = frozenset("okaxis okhdfcbank okicici oksbi".split())
+# UPI handles (the part after "@"). Consumer apps' handles are a person signal
+# (synced with categorise.PERSONAL_HANDLE; merchant QR local parts are excluded in _signals);
+# business handles are a business signal, like a merchant-style local part.
+CONSUMER_HANDLES = frozenset(
+    (
+        "okaxis okhdfcbank okicici oksbi ybl ibl axl paytm ptyes pthdfc ptsbi ptaxis "
+        "apl yapl rapl upi"
+    ).split()
+)
 BUSINESS_HANDLE_PREFIXES = ("okbiz",)
 TLDS = "com|in|net|org|io|app"
 
@@ -271,12 +289,13 @@ def _signals(p: Parts) -> tuple[list[str], list[str]]:
     local, _, handle = (p.vpa or "").partition("@")
     has_keyword = any(w in BUSINESS_WORDS for w in words) or bool(_MESSRS.search(p.name))
     has_domain = bool(_DOMAIN.search(p.name))
+    is_merchant_local = bool(local and _MERCHANT_LOCAL.fullmatch(local))
     business = [
         code
         for code, hit in (
             ("R5_keyword", has_keyword),
             ("R5_domain", has_domain),
-            ("R5_merchant_vpa", bool(local and _MERCHANT_LOCAL.fullmatch(local))),
+            ("R5_merchant_vpa", is_merchant_local),
             ("R5_business_handle", handle.startswith(BUSINESS_HANDLE_PREFIXES)),
             ("R5_digits", any(ch.isdigit() for w in words for ch in w)),
         )
@@ -293,7 +312,7 @@ def _signals(p: Parts) -> tuple[list[str], list[str]]:
         for code, hit in (
             ("R5_honorific", bool(words) and words[0] in HONORIFICS and len(words) > 1),
             ("R5_mobile_vpa", bool(local and _MOBILE.fullmatch(local))),
-            ("R5_consumer_vpa", handle in CONSUMER_HANDLES),
+            ("R5_consumer_vpa", handle in CONSUMER_HANDLES and not is_merchant_local),
             ("R5_person_name", person_name),
         )
         if hit

@@ -94,7 +94,7 @@ def test_merchant_stats_prints_counts_only_and_writes_nothing(run, backup: Path,
     assert f"merchant-stats ({MERCHANT_VERSION}, read-only)" in out
     assert re.search(r"transactions examined\s+\d+", out)
     assert "R4_card" in out and "dictionary hits" in out
-    assert re.search(r"kind by direction\n(  .*\n)*  refund business\s+\d+", out)
+    assert re.search(r"kind by direction\n(  .*\n)*  credit business\s+\d+", out)
     assert "distinct merchant keys by kind" in out
     assert re.search(r"  95%\s+\d+", out)
     assert_no_values(out)

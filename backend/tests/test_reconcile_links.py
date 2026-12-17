@@ -794,13 +794,75 @@ def test_i17_a_candidate_changes_no_role_and_no_total() -> None:
             if t.id not in linked:
                 a, b = result.roles[t.id], baseline.roles[t.id]
                 assert a == b or {a.rule, b.rule} <= guess
-        # A link changes a role only to duplicate or self_transfer.
+        # A link changes a role only to duplicate, self_transfer or refund (same-UTR/reversal).
         for i in linked:
             before, after = baseline.roles[i].role, result.roles[i].role
-            assert after == before or after in ("duplicate", "self_transfer")
+            assert after == before or after in ("duplicate", "self_transfer", "refund")
         everything = totals(txns, result.roles, *EVER)
         unlinked = totals(apart, baseline.roles, T0, T0 + 10**6 * DAY)
         if not linked:  # a payback guess never lowers Net: Spent and Paid back agree
             assert everything.spent_paise == unlinked.spent_paise
             assert everything.paid_back_paise == unlinked.paid_back_paise
     assert seen_linked and seen_candidates
+
+
+def test_reversal_needs_earlier_debit_and_same_account_utr_is_refund_not_self_transfer() -> None:
+    """reconcile-1.8.0: an unmatched H10 reversal stays uncertain (never blindly lowers Spent);
+    one matching an earlier debit links as refund. Same-account opposite-direction UTR is a
+    refund (RF_same_utr), whereas different-own-account opposite-direction UTR is ST_reference."""
+    alone = credit(
+        "TEST MERCHANT", id=1, channel="debit_card", account_last4="0002", hints=("reversal",)
+    )
+    res_alone = derive([alone])
+    assert (res_alone.roles[1].role, res_alone.roles[1].rule) == (
+        "uncertain",
+        "CR_reversal_unmatched",
+    )
+
+    purchase = txn(
+        id=2, party="TEST MERCHANT", channel="debit_card", account_last4="0002", amount_paise=7700
+    )
+    rev = credit(
+        "TEST MERCHANT",
+        id=3,
+        channel="debit_card",
+        account_last4="0002",
+        amount_paise=7700,
+        txn_time_utc=T0 + timedelta(hours=1),
+        hints=("reversal",),
+    )
+    res_rev = derive([purchase, rev])
+    assert (res_rev.roles[3].role, res_rev.roles[3].rule) == ("refund", "RF_same_amount")
+
+    # Same account, opposite direction, same 12-digit UTR -> RF_same_utr (refund)
+    d_same = txn(
+        id=10, bank="HDFC", account_last4="0001", amount_paise=5000, reference="612300009999"
+    )
+    c_same = credit(
+        "TEST SHOP",
+        id=11,
+        bank="HDFC",
+        account_last4="0001",
+        amount_paise=5000,
+        reference="612300009999",
+        txn_time_utc=T0 + timedelta(minutes=2),
+    )
+    res_same = derive([d_same, c_same])
+    assert (res_same.roles[11].role, res_same.roles[11].rule) == ("refund", "RF_same_utr")
+
+    # Different own accounts, opposite direction, same 12-digit UTR -> ST_reference (self_transfer)
+    d_diff = txn(
+        id=20, bank="HDFC", account_last4="0001", amount_paise=5000, reference="612300008888"
+    )
+    c_diff = credit(
+        "TEST SELF",
+        id=21,
+        bank="SBI",
+        account_last4="0009",
+        amount_paise=5000,
+        reference="612300008888",
+        txn_time_utc=T0 + timedelta(minutes=2),
+    )
+    res_diff = derive([d_diff, c_diff])
+    assert res_diff.roles[20].role == res_diff.roles[21].role == "self_transfer"
+    assert res_diff.roles[20].rule == res_diff.roles[21].rule == "ST_reference"

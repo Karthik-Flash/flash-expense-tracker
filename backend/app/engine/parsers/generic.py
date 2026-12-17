@@ -31,7 +31,7 @@ from app.engine.money import RUPEE, AmountError, to_paise
 from app.engine.parsers.base import normalise
 from app.engine.timeparse import IST, MONTHS, as_utc
 
-GENERIC_VERSION = "generic-1.0.0"
+GENERIC_VERSION = "generic-1.1.0"
 TEMPLATE_ID = "GEN"
 HINT = "generic"  # on every generic result: shown as "Read automatically", needs a check
 REFUND_HINT = "generic_refund"  # the text says refund; still a plain credit
@@ -41,6 +41,7 @@ REJECTS = (
     "otp",
     "request",
     "promo",
+    "credit_limit",
     "failed",
     "mandate_notice",
     "card_bill_due",
@@ -79,14 +80,24 @@ REQUEST = re.compile(
     _I,
 )
 PROMO = re.compile(
-    r"\bpre-?approved\b|\boffers?\b|\beligible\b|\bapply\s+now\b|\bcongrat(?:ulation)?s\b"
-    r"|\bvouchers?\b|\blucky\b|\bwin\b|\bhurry\b|\blimited\s+period\b|\binstant\s+loan\b"
-    r"|\bloan\s+(?:of|up\s?to|upto)\b|\bget\s+up\s?to\b|\bcashback\s+up\s?to\b",
+    r"\bpre-?approved\b|\bpre-?qualified\b|\boffers?\b|\beligible\b|\bapply\s+now\b"
+    r"|\bcongrat(?:ulation)?s\b|\bvouchers?\b|\blucky\b|\bwin\b|\bhurry\b|\blimited\s+period\b"
+    r"|\binstant\s+loan\b|\bloan\s+(?:of|up\s?to|upto)\b|\bget\s+up\s?to\b|\bcashback\s+up\s?to\b"
+    r"|\b(?:bonus|reward)\s+points?\b|\bupgrade\s+your\s+card\b|\bemi\s+available\b"
+    r"|\bconvert\b[^.;]{0,25}\bto\s+emi\b",
+    _I,
+)
+CREDIT_LIMIT = re.compile(
+    r"\b(?:credit|card|spend(?:ing)?)\s+limit\b[^.;]{0,50}\b"
+    r"(?:enhanced|increased|revised|upgraded|updated|modified|reduced|extended|utilization)\b"
+    r"|\b(?:enhanced|increased|revised|upgraded|new)\s+(?:credit|card)\s+limit\b",
     _I,
 )
 FAILED = re.compile(
-    r"\b(?:failed|failure|declined|unsuccessful|not\s+successful|could\s*n[o']t\s+be"
-    r"|rejected|insufficient|reversed|reversal|cancell?ed)\b",
+    r"\b(?:failed|failure|declined|unsuccessful|not\s+successful|not\s+completed"
+    r"|could\s*n[o']t\s+be|could\s+not\s+be|unable\s+to\s+process|rejected|insufficient"
+    r"|reversed|reversal|cancell?ed|invalid\s+pin|dishonoured|bounced"
+    r"|(?:txn|transaction|card)\s+blocked|exceeded\b[^.;]{0,20}\blimit)\b",
     _I,
 )
 MANDATE = re.compile(r"\b(?:e-?mandate|mandate|auto-?pay|standing\s+instruction|si)\b", _I)
@@ -212,6 +223,8 @@ def _negative(text: str) -> str | None:
         return "request"
     if PROMO.search(text):
         return "promo"
+    if CREDIT_LIMIT.search(text):
+        return "credit_limit"
     if FAILED.search(text):
         return "failed"
     if MANDATE.search(text) and MANDATE_NOTICE.search(text):
@@ -227,8 +240,10 @@ def kind_of(body: str) -> str:
     """The survey kind of any bank message (keyword heuristics; never used for totals)."""
     text = _clean(body)
     reason = _negative(text)
-    if reason in ("otp", "request", "promo"):
-        return {"otp": "otp", "request": "request", "promo": "promo"}[reason]
+    if reason in ("otp", "request", "promo", "credit_limit"):
+        return {"otp": "otp", "request": "request", "promo": "promo", "credit_limit": "promo"}[
+            reason
+        ]
     if reason in ("card_bill_due", "scheduled", "mandate_notice"):
         return "bill_due"
     direction = _direction(text)

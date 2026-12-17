@@ -64,6 +64,7 @@ def test_every_template_has_a_fixture() -> None:
         ("N02", ("card_bill_payment",)),
         ("H04", ("forex_notice",)),
         ("H08", ("mandate_reference",)),
+        ("H10", ("reversal",)),
         ("H13", ("mandate_reference",)),
         ("H17", ("autopay",)),
         ("H19", ("mandate_cancelled",)),
@@ -85,16 +86,41 @@ def test_amount_free_notice_is_info() -> None:
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("body", "reason", "detail"),
     [
-        "Rs 33 hello from a test",
-        "Paid INR.33 to TEST",
-        "Hello, " + chr(0x20B9) + "33 from a test",
-        "Txn of USD 12 at TEST STORE",
+        ("Rs 33 hello from a test", "generic_unsure", "no_verb"),
+        ("Paid INR.33 to TEST", "generic_unsure", "no_anchor"),
+        ("Hello, " + chr(0x20B9) + "33 from a test", "generic_unsure", "no_verb"),
+        ("Txn of USD 12 at TEST STORE", "foreign_currency_deferred", None),
+        (
+            "Dear Customer, your credit limit has been enhanced to Rs.2,50,000.",
+            "not_a_transaction",
+            "credit_limit",
+        ),
     ],
 )
-def test_unmatched_message_with_amount_stays_no_template(body: str) -> None:
-    assert parse_message("HDFCBK", body, WHEN) == Unknown("no_template", "HDFC")
+def test_unmatched_message_with_amount_falls_back_to_generic_refusal(
+    body: str, reason: str, detail: str | None
+) -> None:
+    assert parse_message("HDFCBK", body, WHEN) == Unknown(reason, "HDFC", detail)
+
+
+def test_unmatched_hdfc_payment_falls_back_to_generic() -> None:
+    body = "Rs.450.00 debited from HDFC Bank A/c XX0001 to TEST BAKERY on 05-01-26 Ref 612300000088"
+    result = parse_message("VM-HDFCBK-S", body, WHEN)
+    assert isinstance(result, ParsedMessage)
+    assert (result.bank, result.template_id, result.direction, result.amount_paise) == (
+        "HDFC",
+        "GEN",
+        "debit",
+        45000,
+    )
+    assert "generic" in result.hints
+
+
+def test_trai_promotional_suffix_is_rejected() -> None:
+    body = FIXTURES[0]["body"]
+    assert parse_message("VM-HDFCBK-P", body, WHEN) == Unknown("not_a_transaction", "HDFC", "promo")
 
 
 def test_parser_without_fallback_keeps_no_template() -> None:
@@ -136,9 +162,11 @@ def test_h04_is_the_unread_shape_and_a_notice_with_no_money() -> None:
     for fx in forex:
         result = parse_message(fx["sender"], fx["body"], received(fx))
         assert (result.template_id, result.type, result.is_money) == ("H04", "other_info", False)
-    # With an amount it is no notice: never read as H04, never guessed.
+    # With an amount it is no notice: never read as H04, falls back safely to generic_unsure.
     with_amount = forex[1]["body"].replace("payment", "payment of Rs.33")
-    assert parse_message("HDFCBK", with_amount, WHEN) == Unknown("no_template", "HDFC")
+    assert parse_message("HDFCBK", with_amount, WHEN) == Unknown(
+        "generic_unsure", "HDFC", "no_verb"
+    )
 
 
 def test_two_matching_templates_are_ambiguous() -> None:

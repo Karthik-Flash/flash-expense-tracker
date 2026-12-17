@@ -79,7 +79,7 @@ def test_payback_review_counts_by_month_and_links(run, tmp_path) -> None:
     loaded(run, tmp_path)
     out = tmp_path / "paybacks.csv"
     printed = run("payback-review", "--out", str(out))
-    assert "payback-review (reconcile-1.7.1, read-only" in printed
+    assert "payback-review (reconcile-1.8.0, read-only" in printed
     rows = read(out)
     by = {r["answer"] for r in rows}
     assert by <= {"owner_confirmed", "engine_suggested", "unanswered"}
