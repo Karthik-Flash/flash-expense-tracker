@@ -16,7 +16,7 @@ import { Ring } from './Ring.tsx'
 import { TxnList } from './Transactions.tsx'
 
 export function Home() {
-  const { signOut } = useApp()
+  const { signOut, openDrawer } = useApp()
   const { month, replace, open } = useNav()
   const [load, retry] = useSnapshot()
   return (
@@ -26,18 +26,10 @@ export function Home() {
           <Wordmark height={22} />
         </h1>
         <div className="flex min-w-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={() => open({ sheet: 'add' })}
-            aria-label="Add manual payment"
-            className="flex min-h-11 shrink-0 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-sm font-medium text-accent"
-          >
-            + Add
-          </button>
-          <button type="button" onClick={() => open({ sheet: 'speed' })} aria-label={`${__VERSION_LINE__}: speed and sync details`} className="min-h-11 min-w-0 text-right text-xs text-muted">
+          <button type="button" onClick={() => open({ sheet: 'speed' })} aria-label={`${__VERSION_LINE__}: speed and sync details`} className="min-h-11 min-w-0 truncate text-right text-xs text-muted">
             {__VERSION_LINE__}
           </button>
-          <button type="button" onClick={() => open({ sheet: 'settings' })} className="flex size-11 shrink-0 items-center justify-center rounded-lg text-muted" aria-label="Settings">
+          <button type="button" onClick={openDrawer} className="flex size-11 shrink-0 items-center justify-center rounded-lg text-muted" aria-label="Menu">
             <Icon name="ellipsis" />
           </button>
           <button type="button" onClick={signOut} className="-mr-3 flex size-11 shrink-0 items-center justify-center rounded-lg text-muted" aria-label="Sign out">

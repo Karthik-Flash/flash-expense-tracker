@@ -28,6 +28,20 @@ export function timeLabel(iso: string): string {
   return `${two(d.getUTCHours())}:${two(d.getUTCMinutes())}`
 }
 
+/**
+ * Compact IST clock time for transaction rows ("20:50"), omitting bogus "00:00" midnight
+ * placeholders from date-only bank statements or date-only SMS without a real clock time.
+ */
+export function txnClockTime(
+  iso: string,
+  opts?: { timeInferred?: boolean; statement?: boolean },
+): string {
+  if (opts?.statement) return ''
+  const clock = timeLabel(iso)
+  if (clock === '00:00' && opts?.timeInferred !== false) return ''
+  return clock
+}
+
 /** "Tue 17 Nov 2026, 14:05" */
 export function fullLabel(iso: string): string {
   return `${dayLabel(iso)} ${ist(iso).getUTCFullYear()}, ${timeLabel(iso)}`

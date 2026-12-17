@@ -28,6 +28,9 @@ from app.pipeline.dedupe import (
     CANDIDATE_RULE,
     CANDIDATE_WINDOW,
     CROSS_SOURCE_CANDIDATE_RULE,
+    CROSS_SOURCE_EXACT_GAP,
+    CROSS_SOURCE_MIN_SEPARATION,
+    CROSS_SOURCE_TIGHT_WINDOW,
     CROSS_SOURCE_WINDOW,
     canonical_utr,
     content_hash,
@@ -328,25 +331,40 @@ def _cross_source_matches(
     parsed: ParsedMessage,
     utr: str | None,
     source: str,
+    received_at: datetime | None = None,
 ) -> list[Transaction]:
-    """Tier 3: active transactions of the opposite source class (notification <-> sms),
-    same direction & amount, compatible payees, and not two different canonical UTRs.
+    """Tier 3 two-stage cross-source matcher (`notification` <-> `sms`, never same-source, D-167).
 
-    Compares parsed in-body `txn_time_utc` (preferred over SMS received_at):
-    - matches within ±2 hours (handles 30-90+ min delayed Indian bank SMS), OR
-    - matches on the same IST calendar day when either side has `time_inferred=True`
-      (date-only SMS templates without a clock time).
+    Stage 1 (Tight real-time / explicit-time match, ±2 min):
+      Uses `parsed.txn_time_utc` when explicit (`not parsed.time_inferred`) else `received_at`.
+      - Exactly 1 unlinked opposite-source match in ±2 min -> returns `[match]` (auto-upgrades).
+      - >1 match in ±2 min where the closest is within <=10 s and separated from the runner-up by
+        >=45 s (e.g. 20:50 HDFC SMS vs 20:50 GPay while 20:49 SBI GPay is 60 s earlier) ->
+        returns `[closest]`, leaving the earlier payment untouched!
+      - Otherwise returns all tight matches (>1) so callers create safe `DuplicateCandidate` rows.
+
+    Stage 2 (Delayed SMS fallback, ±2 h or same IST calendar day when either side `time_inferred`):
+      Runs when Stage 1 finds nothing (e.g. bank SMS arrived 75 min late):
+      - Exactly 1 unlinked opposite-source match -> returns `[match]` (auto-upgrades, keeping the
+        notification's exact clock time when the SMS is date-only).
+      - >1 match -> returns all eligible matches so callers flag `DuplicateCandidate` with zero
+        data loss.
     """
     if source not in ("sms", "notification") or parsed.txn_time_utc is None:
         return []
     opposite = "notification" if source == "sms" else "sms"
+    anchor = (
+        parsed.txn_time_utc
+        if (not parsed.time_inferred or received_at is None)
+        else received_at.astimezone(UTC)
+    )
     parsed_ist = parsed.txn_time_utc.astimezone(IST)
     day_start = datetime(parsed_ist.year, parsed_ist.month, parsed_ist.day, tzinfo=IST).astimezone(
         UTC
     )
     day_end = day_start + timedelta(days=1) - timedelta(microseconds=1)
-    lo = min(parsed.txn_time_utc - CROSS_SOURCE_WINDOW, day_start)
-    hi = max(parsed.txn_time_utc + CROSS_SOURCE_WINDOW, day_end)
+    lo = min(parsed.txn_time_utc - CROSS_SOURCE_WINDOW, anchor - CROSS_SOURCE_WINDOW, day_start)
+    hi = max(parsed.txn_time_utc + CROSS_SOURCE_WINDOW, anchor + CROSS_SOURCE_WINDOW, day_end)
     nearby = session.scalars(
         select(Transaction).where(
             Transaction.owner_id == owner_id,
@@ -356,7 +374,8 @@ def _cross_source_matches(
             Transaction.txn_time_utc.between(lo, hi),
         )
     ).all()
-    out: list[Transaction] = []
+
+    eligible: list[Transaction] = []
     for t in nearby:
         within_window = abs(t.txn_time_utc - parsed.txn_time_utc) <= CROSS_SOURCE_WINDOW
         same_ist_day = (parsed.time_inferred or t.time_inferred) and (
@@ -372,8 +391,30 @@ def _cross_source_matches(
             session.scalars(select(IngestEvent.source).where(IngestEvent.transaction_id == t.id))
         )
         if opposite in linked_sources and source not in linked_sources:
-            out.append(t)
-    return out
+            eligible.append(t)
+
+    if not eligible:
+        return []
+
+    # Stage 1: tight real-time / explicit-time match (±2 min around anchor).
+    tight = sorted(
+        (t for t in eligible if abs(t.txn_time_utc - anchor) <= CROSS_SOURCE_TIGHT_WINDOW),
+        key=lambda t: abs(t.txn_time_utc - anchor),
+    )
+    if len(tight) == 1:
+        return tight
+    if len(tight) > 1:
+        best_gap = abs(tight[0].txn_time_utc - anchor)
+        second_gap = abs(tight[1].txn_time_utc - anchor)
+        if (
+            best_gap <= CROSS_SOURCE_EXACT_GAP
+            and (second_gap - best_gap) >= CROSS_SOURCE_MIN_SEPARATION
+        ):
+            return [tight[0]]
+        return tight
+
+    # Stage 2: delayed SMS fallback (±2 h or same IST day if date-only).
+    return eligible
 
 
 def _upgrade_from_sms(
@@ -462,7 +503,7 @@ def ingest_event(
         counts.transactions["merged"] += 1
         status = "merged"
     else:
-        matches = _cross_source_matches(session, owner_id, parsed, utr, source)
+        matches = _cross_source_matches(session, owner_id, parsed, utr, source, received_at)
         if len(matches) == 1:
             txn = matches[0]
             txn.status = "active"

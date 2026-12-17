@@ -6,16 +6,23 @@ Status, open items and where things are. Updated after every task. The commands 
 
 ## Status
 
-**UpgradePhase 2 implemented on `feat/phase2-notif-listener-quick-cat-manual`** (17 Dec 2026):
+**UpgradePhase 2.1 implemented on `feat/phase2.1-dedup-hardening-ui-polish`** (17 Dec 2026):
+Fixed identical-amount dual-bank UPI deduplication across all 3 layers (Android `recent_notifs`
+re-post ≤5s vs IST-day `occIndex`, `recent_alerts.paired` flag in `Notify.kt`, and backend
+two-stage Tier 3 tight/delayed matcher in `store.py`), updated credit alert actions to
+`Paid back` | `Transfer`, renamed app to **`Flash: Expense Tracker`**, moved Manual Entry to a
+bottom-right **`+` FAB**, added a Predictive-Back-safe right-side slide-out **`Drawer`**, and
+added compact IST clock timestamps under payee names (`txnClockTime()`).
+
+**UpgradePhase 2 merged to `main` and verified on Galaxy A55 5G** (17 Dec 2026):
 Play-safe on-device `NotificationListenerService` (`FlashNotificationListener.kt` +
 `NotificationParser.kt` + `shared/rules/notif_rules_v1.json` for 12 Indian UPI & bank apps),
 in-place cross-source local alert merging (`Notify.kt`) + backend human-name/VPA enrichment
 (`merge_counterparty`), instant native translucent debit categorisation sheet
 (`QuickCategoriseActivity.kt`, zero WebView boot, `set_category` & `ignore` device quick
-actions), fast offline-safe **`+ Add`** Manual Entry (`AddTxn.tsx`, `POST/PATCH/DELETE
-/api/v1/transactions`), in-app **Own Accounts** management (`Profile.tsx`,
-`GET/PUT/DELETE /api/v1/profile/accounts`), and unified **Auto-Capture** + **Capture Health**
-screen (`BankSms.tsx`).
+actions), fast offline-safe Manual Entry (`AddTxn.tsx`, `POST/PATCH/DELETE /api/v1/transactions`),
+in-app **Own Accounts** management (`Profile.tsx`, `GET/PUT/DELETE /api/v1/profile/accounts`),
+and unified **Auto-Capture** + **Capture Health** screen (`BankSms.tsx`).
 
 **UpgradePhase 1 + 1.1 merged to `main` and verified on Galaxy A55 5G** (17 Dec 2026):
 100% on-device Kotlin SMS parsing (`ParserEngine.kt` + shared declarative `shared/rules/` JSON),
@@ -24,7 +31,7 @@ zero raw-SMS transmission/storage for phone uploads (`POST /api/v1/ingest/transa
 key, ±2 h / same-IST-day date-only cross-source upgrade window + Android `seen_inbox_ids` &
 telecom-redelivery hardening), generic fallback for HDFC/SBI, H10 reversal reconciliation +
 `RF_same_utr`, instant local notifications (<20 ms) with local merchant cache, one-tap
-"Paid back" / "Not paid back" notification actions (`NotificationActionReceiver` +
+"Paid back" / "Transfer" notification actions (`NotificationActionReceiver` +
 `POST /api/v1/ingest/actions`), and `GZipMiddleware(minimum_size=500)`.
 
 **Phase 5 is done and deployed** (28 Nov 2026): Flash on Android with bank SMS read on the
@@ -34,7 +41,7 @@ Tags: `phase-5-done`, `phase-5-final`, `phase-5-wrapped`.
 
 Engine versions: `hdfc-1.3.0`, `sbi-1.1.0`, `generic-1.1.0`, `notif-1.0.0`, `stmt-hdfc-1.1.0`,
 `merchant-1.2.0`, `reconcile-1.8.0`, `categorise-1.4.0`. Alembic head: `0020`. Decisions:
-D-001 to D-166 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
+D-001 to D-168 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
 [CHANGELOG.md](CHANGELOG.md). The per-task log of Phases 0 to 5 is in git history (tag
 `phase-5-final`).
 

@@ -13,6 +13,7 @@ import { connectPhone, isNativeApp, leaveApp, onBackButton, setBackHandled, sign
 import { DeleteSheet, MembersSheet, PrivacySheet, SettingsSheet, WelcomeSheet } from './screens/Account.tsx'
 import { AddTxnSheet } from './screens/AddTxn.tsx'
 import { BankSmsSheet } from './screens/BankSms.tsx'
+import { Drawer } from './screens/Drawer.tsx'
 import { CategoryDetail, Home } from './screens/Home.tsx'
 import { LabelDetail, Labels } from './screens/Labels.tsx'
 import { Login } from './screens/Login.tsx'
@@ -94,8 +95,12 @@ export default function App() {
   const auth = useAuth()
   const [demoIn, setDemoIn] = useState(demoSignedIn)
   const [asking, setAsking] = useState(0)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const openDrawer = useCallback(() => setDrawerOpen(true), [])
+  const closeDrawer = useCallback(() => setDrawerOpen(false), [])
   const leaveNow = useCallback(() => {
     setAsking(0)
+    setDrawerOpen(false)
     if (!DEMO) return void signOut()
     setDemoSignedIn(false)
     void clearData()
@@ -107,7 +112,7 @@ export default function App() {
     if (n) setAsking(n)
     else leaveNow()
   }, [leaveNow])
-  const state: AppState = useMemo(() => ({ api, signOut: leave }), [leave])
+  const state: AppState = useMemo(() => ({ api, signOut: leave, openDrawer }), [leave, openDrawer])
   const status = DEMO ? (demoIn ? 'in' : 'out') : auth.status
   const user = DEMO ? 'demo' : auth.status === 'in' ? auth.user : null
   // After the first paint: the phone copy of this login, then the server (D-089), then the
@@ -126,7 +131,7 @@ export default function App() {
     <AppContext.Provider value={state}>
       <div className="flex min-h-dvh flex-col">
         {DEMO && <DemoBanner />}
-        {status === 'in' && <Shell view={view} />}
+        {status === 'in' && <Shell view={view} drawerOpen={drawerOpen} openDrawer={openDrawer} closeDrawer={closeDrawer} />}
         {status === 'no-access' && <NoAccess />}
         {(status === 'out' || status === 'no-access') && <Painted path="login" />}
         {status === 'out' && (
@@ -194,13 +199,24 @@ function Painted({ path }: { path: BootPath }) {
   return null
 }
 
-function Shell({ view }: { view: View }) {
+function Shell({
+  view,
+  drawerOpen,
+  openDrawer,
+  closeDrawer,
+}: {
+  view: View
+  drawerOpen: boolean
+  openDrawer: () => void
+  closeDrawer: () => void
+}) {
   useScrollMemory(view)
-  const { back } = useNav()
+  const { back, open } = useNav()
   const [load] = useSnapshot()
   const { local } = useData()
   const auth = useAuth()
   const user = auth.status === 'in' ? auth.user : null
+  const swipeStart = useRef<{ x: number; y: number } | null>(null)
   // The first run (5C, D-132): an account with no data, once per login on this device.
   const due = !DEMO && load.status === 'ready' && welcomeDue(load.data, user)
   useEffect(() => {
@@ -213,8 +229,33 @@ function Shell({ view }: { view: View }) {
     }
   }, [load])
   const path: BootPath | null = load.status === 'ready' ? (local ? 'local copy' : 'online') : load.status === 'error' ? 'error screen' : null
+  const modalOpen = Boolean(view.sheet || view.txn !== null || view.person || drawerOpen)
+  const showFab =
+    !modalOpen &&
+    ((view.tab === 'home' && view.path.length === 0) || (view.tab === 'transactions' && !view.who))
   return (
-    <div className="mx-auto w-full max-w-[480px] flex-1 pb-[calc(5rem+env(safe-area-inset-bottom))]">
+    <div
+      className="mx-auto w-full max-w-[480px] flex-1 pb-[calc(5rem+env(safe-area-inset-bottom))]"
+      onTouchStart={(e) => {
+        if (modalOpen) return
+        const t = e.touches[0]
+        if (!t) return
+        // Stay clear of Android's outer ~28px system gesture edge so Predictive Back stays intact.
+        const w = window.innerWidth
+        if (t.clientX <= 28 || t.clientX >= w - 28) return
+        swipeStart.current = { x: t.clientX, y: t.clientY }
+      }}
+      onTouchEnd={(e) => {
+        const s = swipeStart.current
+        swipeStart.current = null
+        if (!s || modalOpen) return
+        const t = e.changedTouches[0]
+        if (!t) return
+        const dx = t.clientX - s.x
+        const dy = t.clientY - s.y
+        if (dx <= -64 && Math.abs(dx) > Math.abs(dy) * 1.5) openDrawer()
+      }}
+    >
       {/* 5B-2: the session ended and could not be renewed. Never stale data without saying so. */}
       {auth.status === 'in' && auth.signIn && (
         <div className="mx-4 mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg border border-line bg-surface px-3 py-2 text-sm" role="alert">
@@ -225,9 +266,22 @@ function Shell({ view }: { view: View }) {
       <main>
         <Screen view={view} />
       </main>
+      {showFab && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-20 mx-auto flex max-w-[480px] justify-end px-4">
+          <button
+            type="button"
+            onClick={() => open({ sheet: 'add' })}
+            aria-label="Add manual payment"
+            className="pointer-events-auto flex size-14 items-center justify-center rounded-full bg-accent text-2xl leading-none font-medium text-on-accent shadow-lg active:scale-95"
+          >
+            +
+          </button>
+        </div>
+      )}
       <Nav view={view} />
       <PullToRefresh />
       {path && <Painted path={path} />}
+      {drawerOpen && <Drawer onClose={closeDrawer} />}
       {view.sheet === 'speed' && <SpeedSheet onClose={back} />}
       {view.sheet === 'profile' && <ProfileSheet onClose={back} />}
       {view.sheet === 'unsaved' && <UnsavedSheet onClose={back} />}

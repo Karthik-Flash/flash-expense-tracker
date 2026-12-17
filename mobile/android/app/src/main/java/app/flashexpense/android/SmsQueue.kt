@@ -26,7 +26,7 @@ import java.util.UUID
  *   synced from the web snapshot for instant offline notifications.
  * - `events`: last 100 diagnostic status entries (codes & counts only).
  */
-class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", null, 6) {
+class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", null, 7) {
     data class Event(val atMs: Long, val type: String, val detail: String)
     data class RecentAlert(
         val notifId: Int,
@@ -36,6 +36,7 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
         val eventHash: String,
         val counterpartyRaw: String?,
         val atMs: Long,
+        val paired: Boolean = false,
     )
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -127,8 +128,21 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
                 "source TEXT NOT NULL, " +
                 "event_hash TEXT NOT NULL, " +
                 "counterparty_raw TEXT, " +
-                "at_ms INTEGER NOT NULL)",
+                "at_ms INTEGER NOT NULL, " +
+                "paired INTEGER NOT NULL DEFAULT 0)",
         )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS recent_notifs (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                "app_code TEXT NOT NULL, " +
+                "sbn_key TEXT NOT NULL, " +
+                "body_hash TEXT NOT NULL, " +
+                "post_time_ms INTEGER NOT NULL, " +
+                "ist_day TEXT NOT NULL, " +
+                "occ_index INTEGER NOT NULL)",
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS ix_recent_notifs_day ON recent_notifs (app_code, body_hash, ist_day)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS ix_recent_notifs_key ON recent_notifs (app_code, sbn_key, body_hash)")
         db.execSQL(
             "CREATE TABLE IF NOT EXISTS category_cache (" +
                 "slug TEXT PRIMARY KEY, " +
@@ -156,6 +170,21 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
                 runCatching { db.execSQL("ALTER TABLE ready_events ADD COLUMN quick_scope TEXT") }
                 runCatching { db.execSQL("ALTER TABLE pending_actions ADD COLUMN category TEXT") }
                 runCatching { db.execSQL("ALTER TABLE pending_actions ADD COLUMN scope TEXT") }
+            }
+            if (oldVersion < 7) {
+                runCatching { db.execSQL("ALTER TABLE recent_alerts ADD COLUMN paired INTEGER NOT NULL DEFAULT 0") }
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS recent_notifs (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                        "app_code TEXT NOT NULL, " +
+                        "sbn_key TEXT NOT NULL, " +
+                        "body_hash TEXT NOT NULL, " +
+                        "post_time_ms INTEGER NOT NULL, " +
+                        "ist_day TEXT NOT NULL, " +
+                        "occ_index INTEGER NOT NULL)",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS ix_recent_notifs_day ON recent_notifs (app_code, body_hash, ist_day)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS ix_recent_notifs_key ON recent_notifs (app_code, sbn_key, body_hash)")
             }
         }
     }
@@ -236,8 +265,10 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
     }
 
     /**
-     * Deduplicate Samsung/OEM notification re-posts locally (zero raw text stored), assign a
-     * deterministic notification `client_event_hash`, and enqueue the structured event if new.
+     * Separate true Samsung/OEM notification re-posts from distinct identical payments (D-167):
+     * - Re-post: same `(app_code, sbn_key, body_hash)` with identical postTime or within <=5s.
+     * - New payment: different `sbn_key` OR postTime >5s later -> assigned incremented `occIndex`
+     *   (0, 1, 2...) across the IST day in `recent_notifs` so each gets a unique `client_event_hash`.
      */
     fun enqueueParsedNotification(
         packageName: String,
@@ -249,6 +280,7 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
     ): QueuedEvent? {
         if (!parsed.isMoney) return null
         val textHash = MoneyAndTime.bodyHash(combinedText)
+        val istDay = MoneyAndTime.istDay(postTimeMs)
         val fp = EventDedup.notifFingerprint(packageName, sbnKey, postTimeMs, textHash)
         val db = writableDatabase
         db.beginTransaction()
@@ -259,6 +291,18 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
                 db.setTransactionSuccessful()
                 return null
             }
+            val sameKeyPosts = ArrayList<Long>()
+            db.rawQuery(
+                "SELECT post_time_ms FROM recent_notifs WHERE app_code = ? AND sbn_key = ? AND body_hash = ?",
+                arrayOf(parsed.bank, sbnKey, textHash),
+            ).use { c ->
+                while (c.moveToNext()) sameKeyPosts.add(c.getLong(0))
+            }
+            if (EventDedup.isNotifRepost(sameKeyPosts, postTimeMs)) {
+                db.setTransactionSuccessful()
+                return null
+            }
+
             db.insertWithOnConflict(
                 "seen_notif_keys",
                 null,
@@ -270,31 +314,34 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
             )
             db.delete("seen_notif_keys", "at_ms < ?", arrayOf((nowMs - RECENT_MS).toString()))
 
-            // Count distinct occurrences of identical ref-less notification text within ±10 min
-            // (preserving two genuine ₹50 GPay notifications while collapsing re-posts above).
-            val existingCount = db.rawQuery(
-                "SELECT COUNT(*) FROM recent_sms WHERE sender_core = ? AND body_hash = ? AND origin = 'notif' AND event_ms BETWEEN ? AND ?",
-                arrayOf(parsed.bank, textHash, (postTimeMs - Wire.MATCH_MS).toString(), (postTimeMs + Wire.MATCH_MS).toString()),
+            // Count distinct occurrences of identical notification text across this IST day
+            // so two identical ₹1 payments (even 30-60s or 20 min apart) get occIndex 0, 1, 2...
+            val occIndex = db.rawQuery(
+                "SELECT COUNT(*) FROM recent_notifs WHERE app_code = ? AND body_hash = ? AND ist_day = ?",
+                arrayOf(parsed.bank, textHash, istDay),
             ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
 
             db.insert(
-                "recent_sms",
+                "recent_notifs",
                 null,
                 ContentValues().apply {
-                    put("sender_core", parsed.bank)
+                    put("app_code", parsed.bank)
+                    put("sbn_key", sbnKey)
                     put("body_hash", textHash)
-                    put("origin", "notif")
-                    put("event_ms", postTimeMs)
-                    put("occ_index", existingCount)
+                    put("post_time_ms", postTimeMs)
+                    put("ist_day", istDay)
+                    put("occ_index", occIndex)
                 },
             )
+            db.delete("recent_notifs", "post_time_ms < ?", arrayOf((nowMs - RECENT_MS).toString()))
+
             val eventHash = EventDedup.notifEventHash(
                 appCode = parsed.bank,
                 direction = parsed.direction ?: "debit",
                 amountPaise = parsed.amountPaise ?: 0L,
                 normTextHash = textHash,
                 postTimeMs = postTimeMs,
-                occIndex = existingCount,
+                occIndex = occIndex,
             )
             val alreadyUploaded = db.rawQuery("SELECT 1 FROM uploaded_events WHERE event_hash = ?", arrayOf(eventHash))
                 .use { it.moveToFirst() }
@@ -318,7 +365,7 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
         }
     }
 
-    /** Find an opposite-source local alert for the same (direction, amount) within ±2 minutes. */
+    /** Find the newest UNPAIRED opposite-source local alert for the same (direction, amount) within <=2 min. */
     fun findCrossSourceAlert(
         direction: String,
         amountPaise: Long,
@@ -327,8 +374,8 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
     ): RecentAlert? {
         val lo = nowMs - CROSS_ALERT_WINDOW_MS
         return readableDatabase.rawQuery(
-            "SELECT notif_id, direction, amount_paise, source, event_hash, counterparty_raw, at_ms " +
-                "FROM recent_alerts WHERE direction = ? AND amount_paise = ? AND source != ? AND at_ms >= ? " +
+            "SELECT notif_id, direction, amount_paise, source, event_hash, counterparty_raw, at_ms, paired " +
+                "FROM recent_alerts WHERE direction = ? AND amount_paise = ? AND source != ? AND paired = 0 AND at_ms >= ? " +
                 "ORDER BY at_ms DESC LIMIT 1",
             arrayOf(direction, amountPaise.toString(), source, lo.toString()),
         ).use { c ->
@@ -341,6 +388,7 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
                     eventHash = c.getString(4),
                     counterpartyRaw = c.getString(5),
                     atMs = c.getLong(6),
+                    paired = c.getInt(7) == 1,
                 )
             } else {
                 null
@@ -356,6 +404,7 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
         eventHash: String,
         counterpartyRaw: String?,
         atMs: Long = System.currentTimeMillis(),
+        paired: Boolean = false,
     ) {
         val db = writableDatabase
         db.insertWithOnConflict(
@@ -369,6 +418,7 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
                 put("event_hash", eventHash)
                 put("counterparty_raw", counterpartyRaw)
                 put("at_ms", atMs)
+                put("paired", if (paired) 1 else 0)
             },
             SQLiteDatabase.CONFLICT_REPLACE,
         )
@@ -692,6 +742,7 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
             execSQL("DELETE FROM uploaded_events")
             execSQL("DELETE FROM seen_inbox_ids")
             execSQL("DELETE FROM seen_notif_keys")
+            execSQL("DELETE FROM recent_notifs")
             execSQL("DELETE FROM recent_alerts")
             execSQL("DELETE FROM recent_sms")
             execSQL("DELETE FROM pending_actions")

@@ -235,6 +235,7 @@ def _item(
     return {
         "id": t.id,
         "time_utc": _iso(t.txn_time_utc),
+        "time_inferred": bool(t.time_inferred),
         "amount_paise": t.amount_paise,
         "direction": t.direction,
         "display_name": d.display_name,

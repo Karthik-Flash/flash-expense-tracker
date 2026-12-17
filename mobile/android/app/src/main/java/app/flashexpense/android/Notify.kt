@@ -142,7 +142,7 @@ object Notify {
             )
             builder.addAction(
                 0,
-                "Not paid back",
+                "Transfer",
                 quickActionIntent(context, activeHash, NotificationActionReceiver.PAYBACK_NO, notifId, 2),
             )
         } else if (event.direction == "debit") {
@@ -168,7 +168,16 @@ object Notify {
 
         return try {
             NotificationManagerCompat.from(context).notify(notifId, builder.build())
-            queue.recordAlert(notifId, event.direction, event.amountPaise, event.source, activeHash, mergedRawPayee, now)
+            queue.recordAlert(
+                notifId = notifId,
+                direction = event.direction,
+                amountPaise = event.amountPaise,
+                source = prior?.source ?: event.source,
+                eventHash = activeHash,
+                counterpartyRaw = mergedRawPayee,
+                atMs = prior?.atMs ?: now,
+                paired = prior != null,
+            )
             true
         } catch (_: SecurityException) {
             false
@@ -196,7 +205,7 @@ object Notify {
                 val hash = p.clientEventHash
                 if (p.paidBackQuestion && !hash.isNullOrBlank()) {
                     n.addAction(0, "Paid back", quickActionIntent(context, hash, NotificationActionReceiver.PAYBACK_YES, notifId, 1))
-                    n.addAction(0, "Not paid back", quickActionIntent(context, hash, NotificationActionReceiver.PAYBACK_NO, notifId, 2))
+                    n.addAction(0, "Transfer", quickActionIntent(context, hash, NotificationActionReceiver.PAYBACK_NO, notifId, 2))
                 } else if (p.direction == "debit" && !hash.isNullOrBlank()) {
                     n.addAction(
                         0,

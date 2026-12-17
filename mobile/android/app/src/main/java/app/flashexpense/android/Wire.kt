@@ -160,6 +160,29 @@ object EventDedup {
     fun notifFingerprint(pkg: String, sbnKey: String, postTimeMs: Long, normTextHash: String): String =
         MoneyAndTime.sha256Hex("notif_fp", pkg, sbnKey, postTimeMs, normTextHash)
 
+    const val NOTIF_REPOST_MS = 5_000L
+    const val CROSS_ALERT_MS = 2 * 60_000L
+
+    /**
+     * True ONLY when an arriving notification on the exact same `sbn.key` + normalized text has an
+     * identical postTime or arrives within <=5s (Samsung/OEM re-post/update). A notification with
+     * a different `sbn.key` or postTime >5s later is a genuinely new payment.
+     */
+    fun isNotifRepost(sameKeyRecentPostTimesMs: List<Long>, incomingPostMs: Long): Boolean =
+        sameKeyRecentPostTimesMs.any { kotlin.math.abs(incomingPostMs - it) <= NOTIF_REPOST_MS }
+
+    /**
+     * Pure rule for in-place Flash alert pairing: ONLY an unpaired opposite-source alert
+     * (`sms` <-> `notification`) within <=2 min may be updated in-place. Never merge same-source
+     * alerts or hijack an already-paired alert.
+     */
+    fun canPairAlert(
+        existingSource: String,
+        existingPaired: Boolean,
+        incomingSource: String,
+        ageMs: Long,
+    ): Boolean = !existingPaired && existingSource != incomingSource && ageMs in 0L..CROSS_ALERT_MS
+
     /** Deterministic event hash for parsed push notifications (independent of sbn.key). */
     fun notifEventHash(
         appCode: String,
@@ -424,7 +447,7 @@ object Wire {
                 (p.categoryName?.let { " · $it" } ?: "")
         } else {
             "Received ${rupees(p.amountPaise)}" + (name?.let { " from $it" } ?: "") +
-                if (p.paidBackQuestion) " · Paid back?" else ""
+                if (p.paidBackQuestion) " · Paid back or transfer?" else ""
         }
     }
 

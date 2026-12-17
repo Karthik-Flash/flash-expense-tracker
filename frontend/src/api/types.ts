@@ -45,6 +45,8 @@ export interface Summary {
 export interface Txn {
   id: number
   time_utc: string
+  /** True when the source template had no explicit clock time (date-only SMS or statement). */
+  time_inferred?: boolean
   amount_paise: number
   direction: 'debit' | 'credit'
   display_name: string | null

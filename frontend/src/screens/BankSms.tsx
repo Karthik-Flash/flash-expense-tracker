@@ -273,7 +273,7 @@ export function BankSmsSheet({ onClose }: { onClose: () => void }) {
 
         {sms.available && sms.notifications && sms.notifications !== 'granted' && step !== 'browser' && (
           <div className="rounded-lg border border-line px-3 py-2">
-            <p>Instant alerts for new payments: tap "Categorise" on debits or "Paid back" / "Not paid back" on credits right from your notification shade without opening the app.</p>
+            <p>Instant alerts for new payments: tap "Categorise" on debits or "Paid back" / "Transfer" on credits right from your notification shade without opening the app.</p>
             <div className="mt-2 flex flex-wrap gap-2">
               <Button onClick={() => void act(allowNotifications)()}>Turn on notifications</Button>
               {sms.notifications === 'denied' && <Button onClick={() => void openAppInfo()}>Open App info</Button>}

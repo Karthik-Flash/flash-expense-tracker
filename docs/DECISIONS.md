@@ -2286,3 +2286,43 @@ Adds public-user CRUD routes through `ops.write()` (`Idempotency-Key` + recomput
   CLI `owner.json` (`source="file"` accounts remain protected with `409`).
 - `BankSms.tsx` is upgraded into unified **Auto-Capture** (Payment Notifications default, Bank
   SMS optional, Manual Entry zero-permission) with a live **Capture Health** card.
+
+## D-167 Identical-amount dual-bank deduplication hardening (2026-12-17)
+
+UpgradePhase 2.1. Fixes an edge case where two genuine identical UPI credits 1 minute apart
+to two banks (e.g. GPay SBI with no SMS at 20:49 + GPay HDFC + HDFC SMS at 20:50) could
+collapse into one alert/transaction:
+- **On-device notification capture (`SmsQueue.kt` DB v7, `Wire.kt`):** True Samsung/OEM
+  re-posts are ignored ONLY when `(app_code, sbn_key, body_hash)` repeats with identical
+  `postTime` or within ≤5s (`EventDedup.isNotifRepost`). Any new `sbn_key` or `postTime`
+  >5s later increments an IST-day `occIndex` (`0, 1, 2...`) in `recent_notifs`, guaranteeing
+  distinct `client_event_hash` values across the entire IST day.
+- **On-device alert pairing (`Notify.kt`, `recent_alerts.paired`):** `Notify.postInstant()`
+  only updates an **unpaired** (`paired = 0`) **opposite-source** (`sms` ↔ `notification`)
+  alert within ≤2 min, and marks it `paired = 1` on update so same-source alerts or
+  already-paired alerts are never overwritten.
+- **Backend Tier 3 two-stage matching (`dedupe.py`, `store.py`):** `_cross_source_matches()`
+  never merges same-source events and runs two stages:
+  - **Stage 1 (Tight ±2 min):** Anchors on explicit `txn_time_utc` (or `received_at` for
+    real-time date-only SMS). Auto-merges if exactly 1 match exists, OR if >1 exist and the
+    closest is within ≤10s while separated from the runner-up by ≥45s (pairing 20:50 HDFC SMS
+    into 20:50 GPay #2 while leaving 20:49 SBI GPay #1 untouched).
+  - **Stage 2 (Delayed SMS fallback, ±2 h / same IST day when `time_inferred`):** Runs when
+    Stage 1 finds nothing; auto-merges when exactly 1 unlinked match exists, else flags
+    `DuplicateCandidate(rule="cross_source_2h")` with zero data loss.
+
+## D-168 Notification copy, app rename, FAB, slide-out drawer, and transaction clock time (2026-12-17)
+
+UpgradePhase 2.1 UI/UX refinements:
+- Credit notification actions renamed to concise **`Paid back`** | **`Transfer`** (keeping
+  `payback_no` wire key backward-compatible) with prompt `Received … · Paid back or transfer?`.
+- App display name updated to **`Flash: Expense Tracker`** (`strings.xml`, `capacitor.config.json`,
+  `index.html`, PWA manifest with `short_name: "Flash"`).
+- Removed `+ Add` from headers; added bottom-right **`+` FAB** on `Home` and `Transactions`
+  (hidden when any sheet/drawer is open).
+- Added right-side slide-out **`Drawer`** (`Drawer.tsx`) openable from the header menu button
+  or an in-app swipe-left gesture (strictly clear of the outer 28 px Android gesture edge so
+  Predictive Back stays intact; registers via `pushBack()` so Back closes the drawer first).
+- Exposed `time_inferred` on transaction items and display compact IST clock times under payee
+  names (`20:50 · To confirm`), omitting bogus `00:00` midnight placeholders on statements and
+  date-only SMS (`txnClockTime()`).

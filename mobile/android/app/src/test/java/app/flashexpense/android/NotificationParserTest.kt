@@ -138,4 +138,35 @@ class NotificationParserTest {
         assertEquals("TEST PERSON ALPHA", EventDedup.mergeDisplayPayee("*0008@ybl", "TEST PERSON ALPHA"))
         assertEquals("TEST PERSON ALPHA", EventDedup.mergeDisplayPayee("TEST PERSON ALPHA", "*0008@ybl"))
     }
+
+    @Test
+    fun twoIdentical1RupeeDualBankPaymentsProduceTwoDistinctHashesAndTwoAlerts() {
+        // Real-world dual-bank scenario (D-167):
+        // 20:49 GPay #1 (SBI, no SMS) + 20:50 GPay #2 (HDFC) + 20:50:02 HDFC SMS.
+        val t2049 = Instant.parse("2026-03-10T15:19:00Z").toEpochMilli() // 20:49 IST
+        val t2050 = Instant.parse("2026-03-10T15:20:00Z").toEpochMilli() // 20:50 IST (60s later)
+        val textHash = app.flashexpense.android.parser.MoneyAndTime.bodyHash(
+            "TEST PERSON ALPHA paid you ₹1.00 | Payment from PhonePe",
+        )
+
+        // 1. Samsung re-post 2s later on the SAME sbn.key IS suppressed
+        assertTrue(EventDedup.isNotifRepost(listOf(t2049), t2049 + 2_000L))
+        assertTrue(EventDedup.isNotifRepost(listOf(t2049), t2049))
+
+        // 2. Second genuine payment 60s later (even if GPay reuses sbn.key) is NOT a re-post
+        assertFalse(EventDedup.isNotifRepost(listOf(t2049), t2050))
+
+        // 3. Incremented occIndex (0 vs 1) yields two distinct client_event_hash values
+        val hash1 = EventDedup.notifEventHash("GPAY", "credit", 100L, textHash, t2049, 0)
+        val hash2 = EventDedup.notifEventHash("GPAY", "credit", 100L, textHash, t2050, 1)
+        assertNotEquals(hash1, hash2)
+
+        // 4. Alert pairing: GPay #2 NEVER overwrites GPay #1 (same source), HDFC SMS pairs
+        //    ONLY with unpaired opposite-source alert, and an already-paired alert cannot be hijacked.
+        assertFalse(EventDedup.canPairAlert("notification", existingPaired = false, "notification", 60_000L))
+        assertFalse(EventDedup.canPairAlert("sms", existingPaired = false, "sms", 60_000L))
+        assertTrue(EventDedup.canPairAlert("notification", existingPaired = false, "sms", 2_000L))
+        assertFalse(EventDedup.canPairAlert("notification", existingPaired = true, "sms", 2_000L))
+        assertFalse(EventDedup.canPairAlert("notification", existingPaired = false, "sms", 180_000L))
+    }
 }

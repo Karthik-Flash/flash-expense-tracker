@@ -6,7 +6,7 @@ import android.content.Intent
 import androidx.core.app.NotificationManagerCompat
 
 /**
- * Non-exported receiver for one-tap notification actions ("Paid back" / "Not paid back").
+ * Non-exported receiver for one-tap notification actions ("Paid back" / "Transfer" / "Ignore").
  * Cancels the notification immediately without launching MainActivity or waking the WebView,
  * records the action durably in SmsQueue (attached to the pending event if not yet uploaded,
  * or queued in pending_actions for POST /api/v1/ingest/actions), and triggers WorkManager sync.
