@@ -1217,3 +1217,142 @@ def test_quick_actions_atomic_and_device_endpoint_with_isolation(client, db_engi
         ops.ensure_fresh(s, owner_a)
         derived = s.get(TxnDerived, created["id"])
         assert derived.role == "ignored" and derived.role_basis == "owner"
+
+
+def test_simultaneous_two_second_gpay_payments_plus_hdfc_sms_yield_two_enriched_txns(
+    client, db_engine, token
+) -> None:
+    """P1 regression (D-170): Two identical ₹1 GPay notifications 2s apart (SBI + HDFC) plus
+    1 HDFC SMS MUST produce exactly 2 transactions (1 enriched HDFC with human name + UTR,
+    1 SBI/GPay with human name) in BOTH (G1, G2, S) and (S, G1, G2) arrival orders."""
+    from app.models import DuplicateCandidate, TxnDerived
+
+    # Order 1: GPay #1 (t0) -> GPay #2 (t0+2s) -> HDFC SMS (t0+4s, date-only with masked VPA)
+    t0 = WHEN + timedelta(days=20)
+    g1 = _event(
+        "f1" + "0" * 62,
+        source="notification",
+        bank="GPAY",
+        direction="credit",
+        amount_paise=100,
+        account_last4=None,
+        counterparty="TEST PERSON BETA",
+        reference=None,
+        utr_norm=None,
+        when=t0,
+        time_inferred=False,
+    )
+    g2 = _event(
+        "f1" + "1" * 62,
+        source="notification",
+        bank="GPAY",
+        direction="credit",
+        amount_paise=100,
+        account_last4=None,
+        counterparty="TEST PERSON BETA",
+        reference=None,
+        utr_norm=None,
+        when=t0 + timedelta(seconds=2),
+        time_inferred=False,
+    )
+    sms = _event(
+        "f1" + "2" * 62,
+        source="sms",
+        bank="HDFC",
+        direction="credit",
+        amount_paise=100,
+        account_last4="0001",
+        counterparty="*0008@ybl",
+        reference="612300009001",
+        utr_norm="612300009001",
+        when=t0 + timedelta(seconds=4),
+        received_at=t0 + timedelta(seconds=4),
+        time_inferred=True,
+    )
+    assert _upload_events(client, token, g1).json()["counts"]["stored"] == 1
+    assert _upload_events(client, token, g2).json()["counts"]["stored"] == 1
+    assert _upload_events(client, token, sms).json()["counts"]["merged"] == 1
+
+    with sessionmaker(db_engine)() as s:
+        from app.api import ops
+
+        txns = s.scalars(
+            select(Transaction)
+            .where(
+                Transaction.amount_paise == 100, Transaction.txn_time_utc >= t0 - timedelta(days=1)
+            )
+            .order_by(Transaction.txn_time_utc, Transaction.id)
+        ).all()
+        assert len(txns) == 2
+        assert {t.bank for t in txns} == {"GPAY", "HDFC"}
+        hdfc_t = next(t for t in txns if t.bank == "HDFC")
+        gpay_t = next(t for t in txns if t.bank == "GPAY")
+        assert hdfc_t.utr_norm == "612300009001"
+        assert hdfc_t.counterparty_raw == "TEST PERSON BETA *0008@ybl"
+        assert gpay_t.counterparty_raw == "TEST PERSON BETA"
+        ops.ensure_fresh(s, hdfc_t.owner_id)
+        assert s.get(TxnDerived, hdfc_t.id).display_name == "Test Person Beta"
+        assert s.get(TxnDerived, gpay_t.id).display_name == "Test Person Beta"
+        assert (
+            s.scalar(
+                select(DuplicateCandidate).where(
+                    DuplicateCandidate.txn_a.in_([hdfc_t.id, gpay_t.id]),
+                    DuplicateCandidate.rule == "cross_source_ambiguous",
+                    DuplicateCandidate.status == "open",
+                )
+            )
+            is None
+        )
+
+    # Order 2: HDFC SMS arrives FIRST (t1), then GPay #1 (t1+1s), then GPay #2 (t1+3s)
+    t1 = WHEN + timedelta(days=21)
+    sms_b = _event(
+        "f2" + "0" * 62,
+        source="sms",
+        bank="HDFC",
+        direction="credit",
+        amount_paise=300,
+        account_last4="0001",
+        counterparty="*0008@ybl",
+        reference="612300009002",
+        utr_norm="612300009002",
+        when=t1,
+        received_at=t1,
+        time_inferred=True,
+    )
+    g1_b = _event(
+        "f2" + "1" * 62,
+        source="notification",
+        bank="GPAY",
+        direction="credit",
+        amount_paise=300,
+        account_last4=None,
+        counterparty="TEST PERSON BETA",
+        reference=None,
+        utr_norm=None,
+        when=t1 + timedelta(seconds=1),
+        time_inferred=False,
+    )
+    g2_b = _event(
+        "f2" + "2" * 62,
+        source="notification",
+        bank="GPAY",
+        direction="credit",
+        amount_paise=300,
+        account_last4=None,
+        counterparty="TEST PERSON BETA",
+        reference=None,
+        utr_norm=None,
+        when=t1 + timedelta(seconds=3),
+        time_inferred=False,
+    )
+    assert _upload_events(client, token, sms_b).json()["counts"]["stored"] == 1
+    assert _upload_events(client, token, g1_b).json()["counts"]["merged"] == 1
+    assert _upload_events(client, token, g2_b).json()["counts"]["stored"] == 1
+    with sessionmaker(db_engine)() as s:
+        txns_b = s.scalars(select(Transaction).where(Transaction.amount_paise == 300)).all()
+        assert len(txns_b) == 2
+        assert {t.bank for t in txns_b} == {"GPAY", "HDFC"}
+        hdfc_b = next(t for t in txns_b if t.bank == "HDFC")
+        assert hdfc_b.counterparty_raw == "TEST PERSON BETA *0008@ybl"
+        assert hdfc_b.utr_norm == "612300009002"

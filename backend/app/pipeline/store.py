@@ -412,10 +412,27 @@ def _cross_source_matches(
             and (second_gap - best_gap) >= CROSS_SOURCE_MIN_SEPARATION
         ):
             return [tight[0]]
+        if _same_simultaneous_twins(tight):
+            return [tight[0]]
         return tight
 
     # Stage 2: delayed SMS fallback (±2 h or same IST day if date-only).
     return eligible
+
+
+def _same_simultaneous_twins(txns: list[Transaction]) -> bool:
+    """True when >=2 unlinked tight matches are symmetric simultaneous twins from the same app
+    and payee arriving within <=10s of each other (e.g. two ₹1 GPay credits 2s apart to SBI + HDFC).
+    Pairing an incoming bank SMS with the closest twin enriches it cleanly and preserves the other
+    twin as a separate transaction instead of inserting a 3rd unenriched row (D-170)."""
+    if len(txns) < 2:
+        return False
+    times = [t.txn_time_utc for t in txns]
+    if max(times) - min(times) > CROSS_SOURCE_EXACT_GAP:
+        return False
+    payees = {(t.counterparty_raw or "").strip().lower() for t in txns}
+    banks = {t.bank for t in txns}
+    return len(payees) == 1 and len(banks) == 1
 
 
 def _upgrade_from_sms(

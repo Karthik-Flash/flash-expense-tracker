@@ -53,6 +53,7 @@ class FlashNotificationListener : NotificationListenerService() {
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
         val sbnKey = sbn.key ?: "$pkg:${sbn.id}"
         val postTimeMs = if (sbn.postTime > 0L) sbn.postTime else System.currentTimeMillis()
+        val notifWhenMs = notif.`when`
         val appContext = applicationContext
 
         // Keep onNotificationPosted non-blocking: parse + SQLite + local alert on a single worker thread.
@@ -75,6 +76,7 @@ class FlashNotificationListener : NotificationListenerService() {
                     combinedText = combined,
                     parsed = outcome.event,
                     postTimeMs = postTimeMs,
+                    notifWhenMs = notifWhenMs,
                 ) ?: return@execute
 
                 store.lastSmsSeenMs = maxOf(store.lastSmsSeenMs ?: 0L, postTimeMs)

@@ -160,16 +160,21 @@ object EventDedup {
     fun notifFingerprint(pkg: String, sbnKey: String, postTimeMs: Long, normTextHash: String): String =
         MoneyAndTime.sha256Hex("notif_fp", pkg, sbnKey, postTimeMs, normTextHash)
 
-    const val NOTIF_REPOST_MS = 5_000L
     const val CROSS_ALERT_MS = 2 * 60_000L
 
     /**
-     * True ONLY when an arriving notification on the exact same `sbn.key` + normalized text has an
-     * identical postTime or arrives within <=5s (Samsung/OEM re-post/update). A notification with
-     * a different `sbn.key` or postTime >5s later is a genuinely new payment.
+     * True ONLY when an arriving notification on the exact same `sbn.key` + normalized text is a
+     * Samsung/OEM re-post of the exact same notification instance: identical `postTimeMs` OR
+     * identical `notification.when` (>0). Never suppress a second genuine payment just because
+     * it arrived within a few seconds of the first (P1 fix, D-170).
      */
-    fun isNotifRepost(sameKeyRecentPostTimesMs: List<Long>, incomingPostMs: Long): Boolean =
-        sameKeyRecentPostTimesMs.any { kotlin.math.abs(incomingPostMs - it) <= NOTIF_REPOST_MS }
+    fun isNotifRepost(
+        sameKeySeen: List<Pair<Long, Long>>,
+        incomingPostMs: Long,
+        incomingWhenMs: Long = 0L,
+    ): Boolean = sameKeySeen.any { (postMs, whenMs) ->
+        postMs == incomingPostMs || (incomingWhenMs > 0L && whenMs == incomingWhenMs)
+    }
 
     /**
      * Pure rule for in-place Flash alert pairing: ONLY an unpaired opposite-source alert

@@ -26,7 +26,7 @@ import java.util.UUID
  *   synced from the web snapshot for instant offline notifications.
  * - `events`: last 100 diagnostic status entries (codes & counts only).
  */
-class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", null, 7) {
+class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", null, 8) {
     data class Event(val atMs: Long, val type: String, val detail: String)
     data class RecentAlert(
         val notifId: Int,
@@ -138,6 +138,7 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
                 "sbn_key TEXT NOT NULL, " +
                 "body_hash TEXT NOT NULL, " +
                 "post_time_ms INTEGER NOT NULL, " +
+                "notif_when_ms INTEGER NOT NULL DEFAULT 0, " +
                 "ist_day TEXT NOT NULL, " +
                 "occ_index INTEGER NOT NULL)",
         )
@@ -180,11 +181,17 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
                         "sbn_key TEXT NOT NULL, " +
                         "body_hash TEXT NOT NULL, " +
                         "post_time_ms INTEGER NOT NULL, " +
+                        "notif_when_ms INTEGER NOT NULL DEFAULT 0, " +
                         "ist_day TEXT NOT NULL, " +
                         "occ_index INTEGER NOT NULL)",
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS ix_recent_notifs_day ON recent_notifs (app_code, body_hash, ist_day)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS ix_recent_notifs_key ON recent_notifs (app_code, sbn_key, body_hash)")
+            }
+            if (oldVersion < 8) {
+                runCatching {
+                    db.execSQL("ALTER TABLE recent_notifs ADD COLUMN notif_when_ms INTEGER NOT NULL DEFAULT 0")
+                }
             }
         }
     }
@@ -265,10 +272,11 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
     }
 
     /**
-     * Separate true Samsung/OEM notification re-posts from distinct identical payments (D-167):
-     * - Re-post: same `(app_code, sbn_key, body_hash)` with identical postTime or within <=5s.
-     * - New payment: different `sbn_key` OR postTime >5s later -> assigned incremented `occIndex`
-     *   (0, 1, 2...) across the IST day in `recent_notifs` so each gets a unique `client_event_hash`.
+     * Separate true Samsung/OEM notification re-posts from distinct identical payments (D-170):
+     * - Re-post: same `(app_code, sbn_key, body_hash)` with identical `post_time_ms` OR identical
+     *   `notification.when` (>0). Never suppresses a 2nd payment arriving 2-5s later.
+     * - New payment: different `sbn_key`, or new `post_time_ms` + new `notif_when_ms` -> assigned
+     *   incremented `occIndex` (0, 1, 2...) across the IST day so each gets a unique `client_event_hash`.
      */
     fun enqueueParsedNotification(
         packageName: String,
@@ -277,6 +285,7 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
         parsed: ParsedEvent,
         postTimeMs: Long,
         nowMs: Long = System.currentTimeMillis(),
+        notifWhenMs: Long = 0L,
     ): QueuedEvent? {
         if (!parsed.isMoney) return null
         val textHash = MoneyAndTime.bodyHash(combinedText)
@@ -291,14 +300,14 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
                 db.setTransactionSuccessful()
                 return null
             }
-            val sameKeyPosts = ArrayList<Long>()
+            val sameKeySeen = ArrayList<Pair<Long, Long>>()
             db.rawQuery(
-                "SELECT post_time_ms FROM recent_notifs WHERE app_code = ? AND sbn_key = ? AND body_hash = ?",
+                "SELECT post_time_ms, notif_when_ms FROM recent_notifs WHERE app_code = ? AND sbn_key = ? AND body_hash = ?",
                 arrayOf(parsed.bank, sbnKey, textHash),
             ).use { c ->
-                while (c.moveToNext()) sameKeyPosts.add(c.getLong(0))
+                while (c.moveToNext()) sameKeySeen.add(c.getLong(0) to c.getLong(1))
             }
-            if (EventDedup.isNotifRepost(sameKeyPosts, postTimeMs)) {
+            if (EventDedup.isNotifRepost(sameKeySeen, postTimeMs, notifWhenMs)) {
                 db.setTransactionSuccessful()
                 return null
             }
@@ -315,7 +324,7 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
             db.delete("seen_notif_keys", "at_ms < ?", arrayOf((nowMs - RECENT_MS).toString()))
 
             // Count distinct occurrences of identical notification text across this IST day
-            // so two identical ₹1 payments (even 30-60s or 20 min apart) get occIndex 0, 1, 2...
+            // so two identical ₹1 payments (even 2s or 20 min apart) get occIndex 0, 1, 2...
             val occIndex = db.rawQuery(
                 "SELECT COUNT(*) FROM recent_notifs WHERE app_code = ? AND body_hash = ? AND ist_day = ?",
                 arrayOf(parsed.bank, textHash, istDay),
@@ -329,6 +338,7 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
                     put("sbn_key", sbnKey)
                     put("body_hash", textHash)
                     put("post_time_ms", postTimeMs)
+                    put("notif_when_ms", notifWhenMs)
                     put("ist_day", istDay)
                     put("occ_index", occIndex)
                 },
