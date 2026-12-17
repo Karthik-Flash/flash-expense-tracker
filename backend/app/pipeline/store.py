@@ -10,7 +10,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.orm import Session
 
 from app.engine import ParsedMessage, Unknown, parse_message
@@ -556,7 +556,6 @@ def _find_legacy_or_utr_match(
         hi = max(parsed.txn_time_utc + LEGACY_SMS_WINDOW, day_end)
         legacy_rows = session.scalars(
             select(Transaction)
-            .join(TransactionSource, TransactionSource.transaction_id == Transaction.id)
             .where(
                 Transaction.owner_id == owner_id,
                 Transaction.status == "active",
@@ -565,8 +564,8 @@ def _find_legacy_or_utr_match(
                 Transaction.amount_paise == parsed.amount_paise,
                 Transaction.utr_norm.is_(None),
                 Transaction.txn_time_utc.between(lo, hi),
+                exists(select(1).where(TransactionSource.transaction_id == Transaction.id)),
             )
-            .distinct()
             .order_by(Transaction.txn_time_utc, Transaction.id)
         ).all()
         for t in legacy_rows:

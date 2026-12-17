@@ -394,7 +394,7 @@ def test_0021_backfills_utr_norm_safely_even_with_existing_duplicates(url: str) 
     ins = text(
         "INSERT INTO transactions (owner_id, dedupe_key, type, direction, amount_paise, currency,"
         " txn_time_utc, time_inferred, bank, reference, hints, status, utr_norm)"
-        " VALUES (:o, :k, 'debit', 'debit', 10000, 'INR', '2026-11-22T09:00:00+00:00', 1,"
+        " VALUES (:o, :k, 'debit', 'debit', 10000, 'INR', '2026-11-22T09:00:00+00:00', TRUE,"
         " 'HDFC', :ref, :hints, 'active', NULL)"
     )
     with engine.begin() as conn:
