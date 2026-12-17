@@ -91,6 +91,11 @@ def utr_key(direction: str, amount_paise: int, utr_norm: str) -> str:
     return _sha("utr", direction, amount_paise, utr_norm)
 
 
+def legacy_ref_key(bank: str, direction: str, amount_paise: int, reference: str) -> str:
+    """Pre-Phase-1 reference key (kept for backward-compatible matching against legacy rows)."""
+    return _sha("ref", bank, direction, amount_paise, reference)
+
+
 def event_key(parsed: ParsedMessage, source: str, client_event_hash: str) -> str | None:
     """Dedupe key for an on-device parsed structured event (Tier 1 UTR, else Tier 2 evt)."""
     if not parsed.is_money or not parsed.amount_paise or parsed.amount_paise <= 0:

@@ -107,6 +107,9 @@ def test_upgrade_check_downgrade_upgrade(url: str) -> None:
     def columns(table: str) -> set[str]:
         return {c["name"] for c in inspect(create_engine(url)).get_columns(table)}
 
+    command.downgrade(cfg, "0020")
+    assert "ingest_events" in tables(url) and "utr_norm" in columns("transactions")
+    command.upgrade(cfg, "head")
     command.downgrade(cfg, "0019")
     assert "ingest_events" not in tables(url) and "utr_norm" not in columns("transactions")
     command.upgrade(cfg, "head")
@@ -379,4 +382,43 @@ def test_0009_checks_table_and_read_trigger(url: str) -> None:
     assert "txn_checks" not in tables(url)
     command.upgrade(cfg, "head")
     command.check(cfg)
+    engine.dispose()
+
+
+def test_0021_backfills_utr_norm_safely_even_with_existing_duplicates(url: str) -> None:
+    """D-169: 0021 backfills canonical utr_norm on pre-Phase-1 rows without failing on dupes."""
+    cfg = alembic_config()
+    command.upgrade(cfg, "0020")
+    engine = create_engine(url)
+    owner = "0000000000000000000000000000000b"
+    ins = text(
+        "INSERT INTO transactions (owner_id, dedupe_key, type, direction, amount_paise, currency,"
+        " txn_time_utc, time_inferred, bank, reference, hints, status, utr_norm)"
+        " VALUES (:o, :k, 'debit', 'debit', 10000, 'INR', '2026-11-22T09:00:00+00:00', 1,"
+        " 'HDFC', :ref, :hints, 'active', NULL)"
+    )
+    with engine.begin() as conn:
+        # Two duplicate rows with the same 12-digit UTR (must NOT violate any constraint)
+        conn.execute(ins, {"o": owner, "k": "old_ref_1", "ref": "612300000777", "hints": "[]"})
+        conn.execute(
+            ins, {"o": owner, "k": "new_utr_1", "ref": "UPI/612300000777/P2P", "hints": "[]"}
+        )
+        # NEFT 16+ char UTR
+        conn.execute(
+            ins, {"o": owner, "k": "old_neft", "ref": "hdfcn520261122123456", "hints": "[]"}
+        )
+        # Short card auth code & mandate reference must stay NULL
+        conn.execute(ins, {"o": owner, "k": "card_auth", "ref": "123456", "hints": "[]"})
+        conn.execute(
+            ins,
+            {"o": owner, "k": "mandate_1", "ref": "612300000888", "hints": '["mandate_reference"]'},
+        )
+    command.upgrade(cfg, "0021")
+    with engine.connect() as conn:
+        by_key = dict(conn.execute(text("SELECT dedupe_key, utr_norm FROM transactions")).all())
+    assert by_key["old_ref_1"] == "612300000777"
+    assert by_key["new_utr_1"] == "612300000777"
+    assert by_key["old_neft"] == "HDFCN520261122123456"
+    assert by_key["card_auth"] is None
+    assert by_key["mandate_1"] is None
     engine.dispose()
