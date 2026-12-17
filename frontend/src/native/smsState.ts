@@ -43,6 +43,14 @@ export interface SmsStatus {
   standbyBucket?: number
   /** The newest events on the phone: codes and counts, never a message. */
   events?: { at: number; type: string; detail: string }[]
+  /** UpgradePhase 1: bundled on-device rules/parser version (e.g. "rules-1.0.0"). */
+  parserVersion?: string
+  /** UpgradePhase 1.1: true when instant local payment notifications can be posted. */
+  instantNotifyReady?: boolean
+  /** UpgradePhase 1.1: one-tap notification actions waiting to sync to /ingest/actions. */
+  pendingActions?: number
+  /** UpgradePhase 1: total structured events recorded in permanent uploaded_events ledger. */
+  uploadedCount?: number
 }
 
 export const NOT_NATIVE: SmsStatus = {
@@ -139,6 +147,11 @@ export function statusRows(s: SmsStatus): [string, string][] {
     ['Last problem', errorText(s.lastError) || 'none'],
     ['This phone', phoneText(s)],
   ]
+  if (s.parserVersion) rows.push(['On-device parser', s.parserVersion])
+  if (s.instantNotifyReady !== undefined) {
+    rows.push(['Instant alerts', s.instantNotifyReady ? 'ready (one-tap Paid back)' : 'off'])
+  }
+  if (s.pendingActions) rows.push(['Quick actions waiting', String(s.pendingActions)])
   if (s.historyFromMs) rows.push(['Reading since', istTime(s.historyFromMs)])
   if (s.dropped) rows.push(['Not in inbox, dropped', String(s.dropped)])
   return rows

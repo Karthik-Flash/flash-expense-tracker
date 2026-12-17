@@ -433,3 +433,15 @@ process, and `pg_advisory_xact_lock` on Postgres. Routes: `docs/api.md`.
 
 
 5B-2: `raw_messages.origin` (`0017`, D-139), nullable: `inbox` or `live` for a phone upload, null for every other source and every older row.
+
+
+---
+
+## UpgradePhase 1 Schema & 3-Tier Deduplication (`0020`, D-159, D-160)
+
+- **`ingest_events` (`0020`, RLS on, deleted with account):** Stores structured on-device event metadata with **no raw SMS body column**: `owner_id`, `client_event_hash` (unique per owner via `uq_ingest_event_owner_hash`), `source` (`sms | notification | manual`), `origin` (`live | inbox`), `parser_version`, `received_at`, `transaction_id` (FK → `transactions.id`), `created_at`.
+- **`transactions.utr_norm` (`0020`, indexed via `ix_txn_owner_utr`):** Stores the canonical globally unique UTR/RRN (12-digit UPI/IMPS RRN or 16–22 char NEFT/RTGS UTR; null for short card auth codes and mandate IDs).
+- **3-Tier Deduplication:**
+  1. **Tier 1 (Bank-agnostic UTR key):** `sha256("utr", direction, amount_paise, utr_norm)` — merges SMS + notification alerts even when bank labels differ while keeping opposite-direction legs distinct for self-transfer/reversal reconciliation.
+  2. **Tier 2 (Event-scoped key for ref-less events):** `sha256("evt", source, client_event_hash)` — preserves multiple legitimate identical payments within the same minute via on-device occurrence indices (`0`, `1`, ...).
+  3. **Tier 3 (±3 min cross-source upgrade window):** Matches ref-less notification ↔ UTR-bearing SMS on `(owner_id, direction, amount_paise)` + compatible payee when exactly one unlinked opposite-source match exists (SMS fields win); >1 match writes `DuplicateCandidate(rule="cross_source_3min")`.

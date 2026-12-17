@@ -9,7 +9,7 @@ import { beforeSignOut, expire, refreshToken, signIn, signOut, useAuth } from '.
 import { checksView, startOutbox, syncState, todoView, unsynced, useOutbox } from './data/outbox.ts'
 import { clearData, refresh, startData, useData, useSnapshot } from './data/store.ts'
 import { AppContext, navigate, useNav, useScrollMemory, useView, type AppState } from './state.tsx'
-import { connectPhone, isNativeApp, leaveApp, onBackButton, setBackHandled, signOutPhone, startSms } from './native/sms.ts'
+import { connectPhone, isNativeApp, leaveApp, onBackButton, setBackHandled, signOutPhone, startSms, syncMerchantCacheFromSnapshot } from './native/sms.ts'
 import { DeleteSheet, MembersSheet, PrivacySheet, SettingsSheet, WelcomeSheet } from './screens/Account.tsx'
 import { BankSmsSheet } from './screens/BankSms.tsx'
 import { CategoryDetail, Home } from './screens/Home.tsx'
@@ -205,6 +205,12 @@ function Shell({ view }: { view: View }) {
   useEffect(() => {
     if (due && !view.sheet) navigate({ ...view, sheet: 'welcome' }, 'open')
   }, [due, view])
+  // UpgradePhase 1.1: keep Android's local merchant cache fresh for instant offline alerts.
+  useEffect(() => {
+    if (!DEMO && load.status === 'ready' && isNativeApp()) {
+      void syncMerchantCacheFromSnapshot(load.data)
+    }
+  }, [load])
   const path: BootPath | null = load.status === 'ready' ? (local ? 'local copy' : 'online') : load.status === 'error' ? 'error screen' : null
   return (
     <div className="mx-auto w-full max-w-[480px] flex-1 pb-[calc(5rem+env(safe-area-inset-bottom))]">

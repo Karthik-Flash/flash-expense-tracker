@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 
 import type { Api, SendRequest } from '../api/client.ts'
-import { connectPhone, isNativeApp, leaveApp, loadSms, onBackButton, setBackHandled, setPluginForTests, signOutPhone, startSms, type FlashSms, type OpenAt } from './sms.ts'
+import { connectPhone, isNativeApp, leaveApp, loadSms, onBackButton, setBackHandled, setPluginForTests, signOutPhone, startSms, syncMerchantCacheFromSnapshot, type FlashSms, type OpenAt } from './sms.ts'
 import { bucketText, eventText, firstRun, needsBatteryHint, NOT_NATIVE, periodStart, phoneText, smsStep, statusRows, type SmsStatus } from './smsState.ts'
 
 const ON: SmsStatus = {
@@ -285,4 +285,30 @@ test('5G-B: the web app tells the phone when Back is its own, and hears the butt
   const none = await onBackButton(() => heard++)
   none()
   assert.equal(heard, 1)
+})
+
+test('UpgradePhase 1 & 1.1: status rows show on-device parser, instant alerts, and pending actions', async () => {
+  const rows = Object.fromEntries(
+    statusRows({ ...ON, parserVersion: 'rules-1.0.0', instantNotifyReady: true, pendingActions: 2 }),
+  )
+  assert.equal(rows['On-device parser'], 'rules-1.0.0')
+  assert.equal(rows['Instant alerts'], 'ready (one-tap Paid back)')
+  assert.equal(rows['Quick actions waiting'], '2')
+
+  const fake = fakePlugin(ON)
+  let cachedCount = 0
+  setPluginForTests({
+    ...fake.plugin,
+    syncMerchantCache: async ({ entries }) => {
+      cachedCount = entries.length
+      return { cached: entries.length }
+    },
+  })
+  await syncMerchantCacheFromSnapshot({
+    transactions: [
+      { id: 1, display_name: 'Test Cafe', category: 'food_drinks', category_name: 'Food & Drinks' },
+    ],
+    people: [{ key: 'p_1', name: 'Rahul V', identifiers: [{ txn_id: 2, name: 'rahul@okaxis' }] }],
+  } as never)
+  assert.equal(cachedCount, 2)
 })

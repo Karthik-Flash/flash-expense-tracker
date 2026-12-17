@@ -113,7 +113,7 @@ export function BankSmsSheet({ onClose }: { onClose: () => void }) {
     <Sheet title="Bank SMS" onClose={onClose}>
       <div className="space-y-3 px-4 py-4 text-sm">
         <p className="text-muted">
-          Flash reads only your banks' SMS on this phone and sends them to your account, where they become payments. Other messages are never read, kept or sent.
+          Flash parses only your banks' SMS locally on this phone — raw SMS text never leaves your device. Only the extracted payment details are synced to your account.
         </p>
         {step === 'browser' && <p>Bank SMS are read by the Flash app for Android. Here you can see your phones and revoke one.</p>}
         {step === 'permission' && (
@@ -167,8 +167,9 @@ export function BankSmsSheet({ onClose }: { onClose: () => void }) {
         {step === 'on' && (
           <>
             <p>
-              On. A new bank SMS is sent as it comes, when the phone is online; a check also runs every hour and each time you open Flash.
-              {sms.queued + sms.awaiting > 0 && ` ${sms.queued + sms.awaiting} waiting on this phone.`}
+              On. Bank SMS are parsed on this phone right away with instant notifications, and synced in the background when online; a catch-up check also runs every hour and each time you open Flash.
+              {sms.queued > 0 && ` ${sms.queued} ${sms.queued === 1 ? 'payment' : 'payments'} waiting to sync.`}
+              {(sms.pendingActions ?? 0) > 0 && ` ${sms.pendingActions} quick ${sms.pendingActions === 1 ? 'action' : 'actions'} waiting to sync.`}
             </p>
             {sms.lastError && <p className="text-danger">Last problem: {errorText(sms.lastError)}.</p>}
             <div className="flex flex-wrap gap-2">
@@ -193,7 +194,7 @@ export function BankSmsSheet({ onClose }: { onClose: () => void }) {
         )}
         {sms.available && sms.notifications && sms.notifications !== 'granted' && step !== 'browser' && step !== 'permission' && step !== 'blocked' && (
           <div className="rounded-lg border border-line px-3 py-2">
-            <p>Notifications for new payments: "Paid ₹1,234 to …". Tap one to set its category.</p>
+            <p>Instant alerts for new payments: "Paid ₹1,234 to …" and one-tap "Paid back" / "Not paid back" buttons for incoming transfers — right from your notification shade without opening the app.</p>
             <div className="mt-2 flex flex-wrap gap-2">
               <Button onClick={() => void act(allowNotifications)()}>Turn on notifications</Button>
               {sms.notifications === 'denied' && <Button onClick={() => void openAppInfo()}>Open App info</Button>}
