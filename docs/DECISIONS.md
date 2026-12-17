@@ -2326,3 +2326,52 @@ UpgradePhase 2.1 UI/UX refinements:
 - Exposed `time_inferred` on transaction items and display compact IST clock times under payee
   names (`20:50 · To confirm`), omitting bogus `00:00` midnight placeholders on statements and
   date-only SMS (`txnClockTime()`).
+
+## D-169 Legacy pre-Phase-1 SMS deduplication, migration 0021 UTR backfill, and dupe cleanup (2026-12-17)
+
+P0 data-integrity hotfix after historical SMS rescanning on the new APK duplicated pre-Phase-1
+transactions:
+- **Root cause:** Pre-Phase-1 rows carried old `dedupe_key` formats (`sha256("ref", bank, ...)`
+  or `sha256("raw", content_hash)`) and `utr_norm IS NULL` (`0020` added the column without
+  backfilling). Structured `/api/v1/ingest/transactions` computed new `utr`/`evt` keys and missed
+  existing legacy rows within the 3-month SMS scan window.
+- **Migration `0021_backfill_utr_norm.py`:** Safely backfills `transactions.utr_norm` from
+  `reference` using the exact canonical UTR/RRN rules (`canonical_utr`), without creating any
+  unique constraint that could fail on a DB with existing duplicates.
+- **Legacy-safe dedup lookup (`dedupe.py:legacy_ref_key`, `store.py:_find_legacy_or_utr_match`):**
+  Before inserting a structured event, checks in order: (a) new `dedupe_key`, (b) active
+  `(owner_id, direction, amount_paise, utr_norm)` (plus un-backfilled `reference` fallback),
+  (c) legacy `sha256("ref", bank, direction, amount_paise, reference)` key, and (d) for ref-less
+  SMS (`source="sms"`, `utr_norm IS NULL`), 1-to-1 matching against active `TransactionSource`-backed
+  legacy rows on `(owner_id, bank, direction, amount_paise, account_last4)` within ±10 min (or
+  same IST day if `time_inferred`) + compatible payee that are not yet linked to an
+  `IngestEvent(source="sms")`—preventing rescan duplicates while preserving repeated identical
+  legitimate payments.
+- **Dry-run-first recovery script (`scripts/cleanup_phase1_dupes.py`):** Defaults to `--dry-run`
+  (read-only table report); `--apply` transactionally matches Pass A (same canonical UTR) and
+  Pass B (1-to-1 ref-less SMS duplicates), keeps the older original transaction (preserving all
+  `OwnerCategory`, `OwnerRole`, `TxnLabel`, `TxnCheck`, and party links), repoints
+  `ingest_events.transaction_id`, deletes only the newer duplicate, bumps `data_versions`, and
+  recomputes.
+
+## D-170 Simultaneous same-minute GPay capture, twin SMS enrichment, and Insights span clarity (2026-12-17)
+
+P0/P1 hotfix from Galaxy A55 hardware testing:
+- **Exact notification re-post check (`Wire.kt`, `FlashNotificationListener.kt`, `SmsQueue.kt` DB v8):**
+  Supersedes the `<= 5s` time-window suppression in D-167. Two genuine identical payments to two
+  banks (e.g., SBI + HDFC) can arrive 2 seconds apart on the same GPay `sbn.key`. `recent_notifs`
+  now stores `notif_when_ms` (`notification.when`), and `EventDedup.isNotifRepost()` suppresses
+  ONLY when `(app_code, sbn_key, body_hash)` matches an identical `post_time_ms` OR identical
+  `notif_when_ms` (>0). Simultaneous payments 2s apart receive distinct `occIndex`, distinct
+  `client_event_hash`, and distinct Android `notifId`s.
+- **Simultaneous twin pairing (`store.py:_same_simultaneous_twins`):** In Tier 3 Stage 1, when
+  >=2 unlinked tight matches are symmetric simultaneous twins (same app, same normalized payee,
+  within <=10s of each other), an incoming bank SMS (e.g. HDFC `*0008@ybl`) pairs cleanly onto
+  the closest twin (enriching it with the human name + HDFC + UTR) while leaving the other twin
+  untouched as a separate transaction—preventing both missing payments and unenriched `*0008@ybl`
+  rows across all arrival orders.
+- **Insights multi-month clarity (`Analytics.tsx`):** Verified backend `GET /api/v1/analytics`
+  computes `uncategorised` `share_bp` strictly by paise over spending roles only (never by count,
+  never including ignored/credits). Updated `Categories over time` to explicitly label multi-month
+  shares (`"{n}-month Spent"`) and drill into the category's peak-spend month in the selected
+  range rather than blindly opening `a.end`.

@@ -440,7 +440,7 @@ process, and `pg_advisory_xact_lock` on Postgres. Routes: `docs/api.md`.
 ## UpgradePhase 1 Schema & 3-Tier Deduplication (`0020`, D-159, D-160)
 
 - **`ingest_events` (`0020`, RLS on, deleted with account):** Stores structured on-device event metadata with **no raw SMS body column**: `owner_id`, `client_event_hash` (unique per owner via `uq_ingest_event_owner_hash`), `source` (`sms | notification | manual`), `origin` (`live | inbox`), `parser_version`, `received_at`, `transaction_id` (FK → `transactions.id`), `created_at`.
-- **`transactions.utr_norm` (`0020`, indexed via `ix_txn_owner_utr`):** Stores the canonical globally unique UTR/RRN (12-digit UPI/IMPS RRN or 16–22 char NEFT/RTGS UTR; null for short card auth codes and mandate IDs).
+- **`transactions.utr_norm` (`0020`, backfilled in `0021`, indexed via `ix_txn_owner_utr`):** Stores the canonical globally unique UTR/RRN (12-digit UPI/IMPS RRN or 16–22 char NEFT/RTGS UTR; null for short card auth codes and mandate IDs). Migration `0021` safely backfills pre-Phase-1 rows without breaking existing duplicates, and `_find_legacy_or_utr_match()` matches legacy `ref`-keyed and `raw_messages`-backed SMS rows before creating new structured transactions (D-169).
 - **3-Tier Deduplication:**
   1. **Tier 1 (Bank-agnostic UTR key):** `sha256("utr", direction, amount_paise, utr_norm)` — merges SMS + notification alerts even when bank labels differ while keeping opposite-direction legs distinct for self-transfer/reversal reconciliation.
   2. **Tier 2 (Event-scoped key for ref-less events):** `sha256("evt", source, client_event_hash)` — preserves multiple legitimate identical payments within the same minute via on-device occurrence indices (`0`, `1`, ...).

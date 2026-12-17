@@ -6,7 +6,16 @@ Status, open items and where things are. Updated after every task. The commands 
 
 ## Status
 
-**UpgradePhase 2.1 implemented on `feat/phase2.1-dedup-hardening-ui-polish`** (17 Dec 2026):
+**P0/P1 Data-Integrity Hotfix implemented on `fix/p0-legacy-dedupe-insights-notif`** (17 Dec 2026):
+Fixed three production regressions observed on the Galaxy A55: (1) added migration `0021` to
+backfill `transactions.utr_norm`, legacy-safe pre-Phase-1 dedup matching in `store.py` (UTR +
+legacy `ref` key + 1-to-1 ref-less `TransactionSource` SMS matching), and dry-run-first recovery
+script `scripts/cleanup_phase1_dupes.py`; (2) audited Insights Uncategorised % (confirmed paise-only
+spending math; updated `Analytics.tsx` to label multi-month shares and drill into the peak month);
+(3) fixed simultaneous 2-second-apart GPay payment collapse across Android (`SmsQueue.kt` DB v8
+`notif_when_ms` exact re-post check) and backend (`_same_simultaneous_twins` Stage 1 SMS enrichment).
+
+**UpgradePhase 2.1 merged to `main` and verified on Galaxy A55 5G** (17 Dec 2026):
 Fixed identical-amount dual-bank UPI deduplication across all 3 layers (Android `recent_notifs`
 re-post ≤5s vs IST-day `occIndex`, `recent_alerts.paired` flag in `Notify.kt`, and backend
 two-stage Tier 3 tight/delayed matcher in `store.py`), updated credit alert actions to
@@ -40,8 +49,8 @@ per-credit answers, the back button, categorise-1.4.0, To-do clean-up and weekly
 Tags: `phase-5-done`, `phase-5-final`, `phase-5-wrapped`.
 
 Engine versions: `hdfc-1.3.0`, `sbi-1.1.0`, `generic-1.1.0`, `notif-1.0.0`, `stmt-hdfc-1.1.0`,
-`merchant-1.2.0`, `reconcile-1.8.0`, `categorise-1.4.0`. Alembic head: `0020`. Decisions:
-D-001 to D-168 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
+`merchant-1.2.0`, `reconcile-1.8.0`, `categorise-1.4.0`. Alembic head: `0021`. Decisions:
+D-001 to D-170 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
 [CHANGELOG.md](CHANGELOG.md). The per-task log of Phases 0 to 5 is in git history (tag
 `phase-5-final`).
 
