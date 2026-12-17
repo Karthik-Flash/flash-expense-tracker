@@ -1356,3 +1356,102 @@ def test_simultaneous_two_second_gpay_payments_plus_hdfc_sms_yield_two_enriched_
         hdfc_b = next(t for t in txns_b if t.bank == "HDFC")
         assert hdfc_b.counterparty_raw == "TEST PERSON BETA *0008@ybl"
         assert hdfc_b.utr_norm == "612300009002"
+
+
+def test_stage2_asymmetry_blocks_live_notification_matching_older_sms(
+    client, db_engine, token
+) -> None:
+    """D-171: 21:46 date-only HDFC SMS + 22:52 SBI notif + 22:52 HDFC SMS + 22:53 HDFC notif
+    MUST produce 3 distinct transactions (never attaching 22:52 notif onto 21:46 SMS)."""
+    from datetime import UTC, datetime
+
+    # Date-only HDFC SMS parses as IST midnight (2026-03-25 00:00 IST = 2026-03-24 18:30Z)
+    day_midnight = datetime(2026, 3, 24, 18, 30, 0, tzinfo=UTC)
+    t_2146 = datetime(2026, 3, 25, 16, 16, 0, tzinfo=UTC)  # 21:46 IST
+    t_2252 = datetime(2026, 3, 25, 17, 22, 41, tzinfo=UTC)  # 22:52:41 IST (66m later)
+    t_2252_sms = datetime(2026, 3, 25, 17, 22, 50, tzinfo=UTC)
+    t_2253_notif = datetime(2026, 3, 25, 17, 23, 2, tzinfo=UTC)
+
+    sms_2146 = _event(
+        "e1" + "0" * 62,
+        source="sms",
+        bank="HDFC",
+        direction="credit",
+        amount_paise=100,
+        account_last4="0001",
+        counterparty="*0008@ybl",
+        reference="612300009101",
+        utr_norm="612300009101",
+        when=day_midnight,
+        received_at=t_2146,
+        time_inferred=True,
+    )
+    notif_2252_sbi = _event(
+        "e1" + "1" * 62,
+        source="notification",
+        bank="GPAY",
+        direction="credit",
+        amount_paise=100,
+        account_last4=None,
+        counterparty="TEST PERSON GAMMA",
+        reference=None,
+        utr_norm=None,
+        when=t_2252,
+        received_at=t_2252,
+        time_inferred=False,
+    )
+    sms_2252_hdfc = _event(
+        "e1" + "2" * 62,
+        source="sms",
+        bank="HDFC",
+        direction="credit",
+        amount_paise=100,
+        account_last4="0001",
+        counterparty="*0008@ybl",
+        reference="612300009102",
+        utr_norm="612300009102",
+        when=day_midnight,
+        received_at=t_2252_sms,
+        time_inferred=True,
+    )
+    notif_2253_hdfc = _event(
+        "e1" + "3" * 62,
+        source="notification",
+        bank="GPAY",
+        direction="credit",
+        amount_paise=100,
+        account_last4=None,
+        counterparty="TEST PERSON GAMMA",
+        reference=None,
+        utr_norm=None,
+        when=t_2253_notif,
+        received_at=t_2253_notif,
+        time_inferred=False,
+    )
+
+    # 1. 21:46 HDFC SMS -> stored (#1)
+    assert _upload_events(client, token, sms_2146).json()["counts"]["stored"] == 1
+    # 2. 22:52 SBI GPay notif -> MUST store (#2), NOT attach onto 21:46 HDFC SMS!
+    assert _upload_events(client, token, notif_2252_sbi).json()["counts"]["stored"] == 1
+    # 3. 22:52 HDFC SMS -> pairs cleanly with 22:52 notification OR stores cleanly, and
+    #    after 22:53 HDFC notif arrives, total MUST be exactly 3 distinct transactions.
+    _upload_events(client, token, sms_2252_hdfc)
+    _upload_events(client, token, notif_2253_hdfc)
+
+    with sessionmaker(db_engine)() as s:
+        txns = s.scalars(
+            select(Transaction).where(Transaction.amount_paise == 100).order_by(Transaction.id)
+        ).all()
+        assert len(txns) == 3
+        # Txn #1 (21:46 HDFC) must stay untouched with only its own UTR and SMS
+        assert txns[0].utr_norm == "612300009101"
+        assert txns[0].counterparty_raw == "*0008@ybl"
+        # One of the 22:52/22:53 transactions is enriched HDFC (UTR 612300009102 + human name)
+        # and the other is the SBI GPay notification (human name, no UTR)
+        later = txns[1:]
+        hdfc_later = next(t for t in later if t.bank == "HDFC")
+        gpay_later = next(t for t in later if t.bank == "GPAY")
+        assert hdfc_later.utr_norm == "612300009102"
+        assert hdfc_later.counterparty_raw == "TEST PERSON GAMMA *0008@ybl"
+        assert gpay_later.utr_norm is None
+        assert gpay_later.counterparty_raw == "TEST PERSON GAMMA"

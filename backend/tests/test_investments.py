@@ -68,7 +68,10 @@ def test_invested_totals_tag_and_setting_over_the_api(client, run, tmp_path) -> 
     start = month(client)
     # 5G (D-156): investments count in Spent until the owner says otherwise.
     assert start["investments_in_spent"] is True
-    assert snap(client)["profile"]["settings"] == {"count_investments_in_spent": True}
+    assert snap(client)["profile"]["settings"] == {
+        "count_investments_in_spent": True,
+        "upi_vpa": None,
+    }
     # Suggested only: in Spent, shown as Invested (to confirm); tagged "suggested".
     assert (start["spent_paise"], start["invested_paise"]) == (5_500_00, 0)
     assert start["invested_to_confirm_paise"] == 3_000_00
@@ -92,13 +95,19 @@ def test_invested_totals_tag_and_setting_over_the_api(client, run, tmp_path) -> 
     key = str(uuid.uuid4())
     answer = setting(client, False, key)
     assert answer.status_code == 200, answer.text
-    assert answer.json()["settings"] == {"count_investments_in_spent": False}  # no recompute
+    assert answer.json()["settings"] == {
+        "count_investments_in_spent": False,
+        "upi_vpa": None,
+    }  # no recompute
     assert setting(client, False, key).json() == answer.json()  # a replay writes nothing
     off = month(client)
     assert (off["spent_paise"], off["invested_paise"], off["investments_in_spent"]) == (
         2_500_00, 3_000_00, False,
     )  # fmt: skip
-    assert snap(client)["profile"]["settings"] == {"count_investments_in_spent": False}
+    assert snap(client)["profile"]["settings"] == {
+        "count_investments_in_spent": False,
+        "upi_vpa": None,
+    }
     assert get(client, "/api/v1/summary", month="2026-03").json() == off  # the route agrees
     assert setting(client, True).status_code == 200  # and on again, chosen this time
     assert month(client) == on
@@ -111,7 +120,8 @@ def test_the_setting_is_per_user_and_checked(client, data) -> None:
     assert client.put("/api/v1/profile/settings", headers=headers,
                       json={"count_investments_in_spent": False}).status_code == 200  # fmt: skip
     assert get(client, "/api/v1/sync/snapshot").json()["profile"]["settings"] == {
-        "count_investments_in_spent": True
+        "count_investments_in_spent": True,
+        "upi_vpa": None,
     }  # A's is untouched (the default)
     for bad in ({}, {"count_investments_in_spent": "yes"}, {"x": True}):
         response = client.put("/api/v1/profile/settings", headers=bearer(token()), json=bad)

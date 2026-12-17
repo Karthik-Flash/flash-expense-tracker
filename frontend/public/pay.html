@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f1115" />
+    <title>Pay via UPI · Flash</title>
+    <style>
+      :root { color-scheme: dark light; }
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        background: #0f1115; color: #f3f4f6;
+        min-height: 100dvh; display: flex; align-items: center; justify-content: center;
+        padding: 20px;
+      }
+      .card {
+        width: 100%; max-width: 380px; background: #181b22;
+        border: 1px solid #2a2f3a; border-radius: 20px; padding: 24px;
+        text-align: center;
+      }
+      .brand { font-size: 13px; letter-spacing: 0.04em; color: #9ca3af; font-weight: 600; }
+      .amt { font-size: 38px; font-weight: 700; margin: 14px 0 4px; font-variant-numeric: tabular-nums; }
+      .to { font-size: 16px; font-weight: 500; color: #e5e7eb; }
+      .note { font-size: 13px; color: #9ca3af; margin-top: 4px; }
+      .vpa {
+        margin: 16px auto 0; display: inline-block; padding: 6px 12px;
+        border-radius: 999px; background: #0f1115; border: 1px solid #2a2f3a;
+        font-size: 13px; color: #d1d5db; word-break: break-all;
+      }
+      .btn {
+        display: block; width: 100%; min-height: 48px; border-radius: 12px;
+        font-size: 15px; font-weight: 600; text-decoration: none; cursor: pointer;
+        border: 1px solid transparent; margin-top: 12px; line-height: 46px;
+      }
+      .primary { background: #3b82f6; color: #ffffff; margin-top: 20px; }
+      .secondary { background: transparent; color: #e5e7eb; border-color: #2a2f3a; line-height: 1; }
+      .err { color: #f87171; font-size: 14px; margin-top: 12px; }
+      .hint { color: #9ca3af; font-size: 12px; margin-top: 14px; }
+    </style>
+  </head>
+  <body>
+    <main class="card" id="card">
+      <p class="brand">FLASH · UPI SETTLEMENT</p>
+      <div id="content"></div>
+    </main>
+    <script>
+      (function () {
+        var qs = new URLSearchParams(location.search);
+        var pa = (qs.get('pa') || '').trim().toLowerCase();
+        var pn = (qs.get('pn') || '').trim().slice(0, 40);
+        var amRaw = (qs.get('am') || '').trim();
+        var tn = (qs.get('tn') || '').trim().slice(0, 40);
+        var vpaOk = /^[a-z0-9._-]{2,64}@[a-z0-9.-]{2,32}$/.test(pa);
+        var amOk = !amRaw || (/^\d{1,7}(\.\d{1,2})?$/.test(amRaw) && Number(amRaw) > 0);
+        var root = document.getElementById('content');
+        function el(tag, cls, txt) {
+          var node = document.createElement(tag);
+          if (cls) node.className = cls;
+          if (txt != null) node.textContent = txt;
+          return node;
+        }
+        if (!vpaOk || !amOk) {
+          root.appendChild(el('p', 'err', 'This payment link is invalid or incomplete.'));
+          return;
+        }
+        if (amRaw) {
+          root.appendChild(el('p', 'amt', '\u20B9' + amRaw));
+        }
+        root.appendChild(el('p', 'to', pn ? 'Pay ' + pn : 'Pay via UPI'));
+        if (tn) root.appendChild(el('p', 'note', tn));
+        root.appendChild(el('p', 'vpa', pa));
+
+        var upi = new URLSearchParams();
+        upi.set('pa', pa);
+        if (pn) upi.set('pn', pn);
+        if (amRaw) upi.set('am', amRaw);
+        upi.set('cu', 'INR');
+        if (tn) upi.set('tn', tn);
+        var href = 'upi://pay?' + upi.toString();
+
+        var a = el('a', 'btn primary', 'Open UPI App (GPay / PhonePe / Paytm)');
+        a.setAttribute('href', href);
+        root.appendChild(a);
+
+        var copyBtn = el('button', 'btn secondary', 'Copy UPI ID');
+        copyBtn.type = 'button';
+        copyBtn.onclick = function () {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(pa).then(function () {
+              copyBtn.textContent = 'UPI ID copied';
+            });
+          } else {
+            copyBtn.textContent = pa;
+          }
+        };
+        root.appendChild(copyBtn);
+        root.appendChild(el('p', 'hint', 'No login needed. Opens your installed UPI app directly.'));
+      })();
+    </script>
+  </body>
+</html>

@@ -14,7 +14,7 @@ const NAME: Record<AnswerKey, string> = {
   ignore: 'Ignore',
 }
 const pressable =
-  'min-h-11 flex-1 basis-20 rounded-lg border border-line bg-surface px-2 text-sm aria-pressed:border-accent aria-pressed:font-medium'
+  'min-h-10 flex-1 basis-20 rounded-full border border-line bg-bg px-3 text-sm font-medium text-ink transition active:bg-press aria-pressed:border-accent aria-pressed:bg-press aria-pressed:text-accent'
 
 /** Friend, Family, It's me, and More… (Income, Investments, Ignore) (D-117, D-118). When the
  *  app thinks the person may be the owner or an investment (`warn`), Friend and Family ask

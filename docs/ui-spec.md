@@ -618,3 +618,11 @@ client on purpose:
 - **Transaction Clock Time (D-168):** Each transaction row displays compact IST clock time under the payee name (`20:50 · To confirm`), omitting bogus `00:00` midnight placeholders on statements and date-only SMS (`txnClockTime()`).
 - **Own Accounts (`?profile`, `ProfileSheet`):** Users manage their own bank accounts and credit cards (bank, kind, last 4 digits, nickname) alongside name variants, unlocking automatic self-transfer and card-bill detection without CLI `owner.json`.
 - **Unified Auto-Capture (`?sms`, `BankSms.tsx`):** Shows a **Capture Health** card (Notification Listener connected/rebind, Bank SMS, Battery, waiting counts) and presents all three capture modes clearly: (1) Payment Notifications (recommended Play-safe default with Android 13–15 Restricted Settings guide), (2) Bank SMS (optional UTR & history), and (3) Manual Entry (zero permissions).
+
+## UpgradePhase 3 Flows (D-172, D-173)
+
+- **Redesigned To-do Inbox (`Todo.tsx`, `Answers.tsx`):** Card-based inbox with top item count summary, contextual filter pills (`All`, `Paybacks`, `Categories`, `Checks`), 1-tap pill actions, collapsible `Answered (N)` disclosure, and an `All caught up` zero-state.
+- **Window-Level Swipe-Left Drawer (`App.tsx`):** Works consistently across all tabs (`Home`, `Transactions`, `Insights`, `To-do`, `Labels`) while staying `>28 px` clear of Android's edge for Predictive Back.
+- **Single-Player Bill Splitting (`Split.tsx`, `Transactions.tsx`, `Home.tsx`, `People.tsx`, `Profile.tsx`):**
+  - **Split bill** inside any debit transaction sheet: Equal (2–20 stepper with exact integer-paise remainder) or Itemized mode, quick-pick chips from People, optional note, inline UPI ID setup, 1-tap **Share group breakdown on WhatsApp** and per-friend **Nudge** using the compact ~2.5 KB static `/pay` route (`public/pay.html` + `vercel.json`), and 1-tap **Settle** (link recent incoming credit payback or cash).
+  - Compact split badges (`Split · ₹X owed` / `Split · Settled`) on transaction rows, an **Owed to you (splits)** banner on the People ledger, and per-person owed split rows in `PersonSheet`.

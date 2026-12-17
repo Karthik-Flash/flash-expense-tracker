@@ -2375,3 +2375,46 @@ P0/P1 hotfix from Galaxy A55 hardware testing:
   never including ignored/credits). Updated `Categories over time` to explicitly label multi-month
   shares (`"{n}-month Spent"`) and drill into the category's peak-spend month in the selected
   range rather than blindly opening `a.end`.
+
+## D-171 Directional Stage 2 cross-source guard (2026-12-17)
+
+Seals a production edge case where a live GPay push notification arriving 66 minutes after an
+unrelated date-only HDFC SMS of the same ₹1 amount matched Stage 2 (`cross_source_2h`) against
+the older SMS:
+- Stage 1 (`±2 min`) compares each side's real clock anchor (`txn_time_utc` when explicit, else
+  `IngestEvent.received_at` for date-only SMS).
+- Stage 2 (`>2 min` delayed window) is strictly asymmetric: ONLY a delayed `sms` may match an
+  earlier `notification` (`sms.received_at >= notif.received_at - 5 min`), NEVER the reverse.
+- A live `notification` arriving `>5 min` after an existing `sms.received_at` never attaches to
+  that older SMS, and no transaction can ever absorb two `notification` events or two `sms` events
+  in Tier 3.
+
+## D-172 Window-level swipe-left drawer and redesigned To-do inbox (2026-12-17)
+
+- Replaced the inner-div touch handler in `App.tsx` with passive window-level `useSwipeOpenDrawer`
+  (`touchstart` / `touchmove` / `touchend` / `touchcancel`) that skips form controls and genuine
+  horizontal scrollers while staying `>28 px` clear of Android's outer edge so Predictive Back
+  stays unbroken across all tabs (`Home`, `Transactions`, `Insights`, `To-do`, `Labels`).
+- Redesigned `Todo.tsx` & `Answers.tsx` into a card-based dark-mode inbox with a compact top
+  summary bar, contextual bucket filter pills (`All`, `Paybacks`, `Categories`, `Checks`),
+  1-tap pill actions, collapsible `Answered (N)` disclosure, and an `All caught up` zero-state.
+
+## D-173 Single-player bill splitting and static `/pay` UPI settlement route (2026-12-17)
+
+UpgradePhase 3 (`0022_bill_splits.py`):
+- Adds `owner_settings.upi_vpa` (validated `name@handle`), `splits` (1 per debit transaction,
+  `mode IN ('equal', 'itemized')`, `owner_share_paise + SUM(share_paise) == total_paise` in exact
+  integer paise with deterministic remainder distribution), and `split_shares` (`party_id`,
+  `participant_name`, `share_paise`, `settled_paise`, `settled_txn_id`, `status`). RLS enabled on
+  Postgres; both tables deleted automatically with account deletion via `owner_id`.
+- **Accounting invariant:** Creating a split never modifies the debit's `Spent`. Settling a
+  friend's share with a linked incoming credit writes `OwnerRole(role='payback', scope='one')`
+  when unset so `Paid back` and `Net` reconcile automatically.
+- Adds 4 routes via `ops.write()` (`PUT/DELETE /api/v1/transactions/{txn_id}/split`,
+  `PUT/DELETE /api/v1/splits/{split_id}/shares/{share_id}/settle`, 59 routes enforced in
+  `test_isolation.py`), extends `PUT /api/v1/profile/settings` for `upi_vpa`, and embeds `splits`
+  in `GET /api/v1/sync/snapshot`.
+- **Zero-egress lightweight `/pay` route:** Because WhatsApp does not hyperlink raw `upi://pay`
+  text, `frontend/public/pay.html` + `frontend/vercel.json` serves a standalone ~2.5 KB static
+  UPI payment card on Vercel CDN (zero React bundle, zero auth, zero backend/Render calls) with
+  strict regex validation of `pa` and `am`, primary `upi://pay` button, and Copy UPI ID fallback.

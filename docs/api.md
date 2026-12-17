@@ -462,4 +462,14 @@ Applies a one-tap notification answer (`{"client_event_hash": "...", "action": "
   - `GET /api/v1/profile/accounts`: list the owner's bank accounts and credit cards (also included in `snapshot.profile.accounts`).
   - `PUT /api/v1/profile/accounts`: create or update an app-managed own account (`label`, `bank`, `kind`, `last4`; `409` for owner-file accounts).
   - `DELETE /api/v1/profile/accounts/{account_id}`: delete an app-managed own account (`409` for owner-file accounts).
-- All 55 OpenAPI routes (52 under `/api/v1`) are enforced by `test_isolation.py` and `test_api.py`.
+- All 59 OpenAPI routes (56 under `/api/v1`) are enforced by `test_isolation.py` and `test_api.py`.
+
+## UpgradePhase 3 Additions — Single-Player Bill Splitting (D-173)
+
+All routes require user JWT + `Idempotency-Key` via `ops.write()`, enforce strict integer-paise math, and are isolated per `owner_id`:
+- `PUT /api/v1/profile/settings`: now accepts optional `count_investments_in_spent` (bool) and/or `upi_vpa` (`name@handle`, empty string clears); omitted fields stay untouched. Returned in `snapshot.profile.settings`.
+- `PUT /api/v1/transactions/{txn_id}/split`: create or update an `equal` or `itemized` split on an active debit transaction (`owner_share_paise + SUM(shares[].share_paise) == txn.amount_paise`; 422 for credits or sum mismatch). Does not alter `Spent`.
+- `DELETE /api/v1/transactions/{txn_id}/split`: remove the split and its shares.
+- `PUT /api/v1/splits/{split_id}/shares/{share_id}/settle`: settle a friend's share (full or partial `settled_paise`; optional `settled_txn_id` links an incoming credit and marks it `payback` if no owner role is set yet).
+- `DELETE /api/v1/splits/{split_id}/shares/{share_id}/settle`: reset a share back to `pending`.
+- `GET /api/v1/sync/snapshot`: includes `splits[]` with nested `shares[]` (`pending_paise`, `settled_total_paise`, `status`).

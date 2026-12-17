@@ -326,6 +326,9 @@ def _only_notification_sources(session: Session, txn_id: int) -> bool:
     return bool(sources) and sources == {"notification"}
 
 
+NOTIF_AFTER_SMS_MAX = timedelta(minutes=5)
+
+
 def _cross_source_matches(
     session: Session,
     owner_id: uuid.UUID,
@@ -334,30 +337,30 @@ def _cross_source_matches(
     source: str,
     received_at: datetime | None = None,
 ) -> list[Transaction]:
-    """Tier 3 two-stage cross-source matcher (`notification` <-> `sms`, never same-source, D-167).
+    """Tier 3 two-stage cross-source matcher (`notification` <-> `sms`, never same-source; D-171).
 
     Stage 1 (Tight real-time / explicit-time match, ±2 min):
-      Uses `parsed.txn_time_utc` when explicit (`not parsed.time_inferred`) else `received_at`.
+      Compares each side's real clock anchor (`txn_time_utc` when explicit, else `received_at` for
+      date-only SMS). Never lets a transaction absorb two notifications or two SMS events.
       - Exactly 1 unlinked opposite-source match in ±2 min -> returns `[match]` (auto-upgrades).
-      - >1 match in ±2 min where the closest is within <=10 s and separated from the runner-up by
-        >=45 s (e.g. 20:50 HDFC SMS vs 20:50 GPay while 20:49 SBI GPay is 60 s earlier) ->
-        returns `[closest]`, leaving the earlier payment untouched!
+      - >1 match in ±2 min where closest is <=10 s and separated from runner-up by >=45 s, OR
+        all tight matches are symmetric simultaneous twins (<=10 s apart, same app & payee) ->
+        returns `[closest]`.
       - Otherwise returns all tight matches (>1) so callers create safe `DuplicateCandidate` rows.
 
-    Stage 2 (Delayed SMS fallback, ±2 h or same IST calendar day when either side `time_inferred`):
-      Runs when Stage 1 finds nothing (e.g. bank SMS arrived 75 min late):
-      - Exactly 1 unlinked opposite-source match -> returns `[match]` (auto-upgrades, keeping the
-        notification's exact clock time when the SMS is date-only).
-      - >1 match -> returns all eligible matches so callers flag `DuplicateCandidate` with zero
-        data loss.
+    Stage 2 (Delayed SMS fallback ONLY, ±2 h or same IST calendar day when `time_inferred`, D-171):
+      Asymmetric by design: a delayed `sms` may match an earlier `notification`
+      (`sms_received >= notif_received - 5 min`), NEVER the reverse. A live `notification` arriving
+      >5 min after an older `sms` cannot retroactively attach to that older `sms`.
     """
     if source not in ("sms", "notification") or parsed.txn_time_utc is None:
         return []
     opposite = "notification" if source == "sms" else "sms"
+    incoming_received = received_at.astimezone(UTC) if received_at is not None else None
     anchor = (
         parsed.txn_time_utc
-        if (not parsed.time_inferred or received_at is None)
-        else received_at.astimezone(UTC)
+        if (not parsed.time_inferred or incoming_received is None)
+        else incoming_received
     )
     parsed_ist = parsed.txn_time_utc.astimezone(IST)
     day_start = datetime(parsed_ist.year, parsed_ist.month, parsed_ist.day, tzinfo=IST).astimezone(
@@ -376,7 +379,7 @@ def _cross_source_matches(
         )
     ).all()
 
-    eligible: list[Transaction] = []
+    eligible: list[tuple[Transaction, datetime, datetime | None]] = []
     for t in nearby:
         within_window = abs(t.txn_time_utc - parsed.txn_time_utc) <= CROSS_SOURCE_WINDOW
         same_ist_day = (parsed.time_inferred or t.time_inferred) and (
@@ -388,36 +391,66 @@ def _cross_source_matches(
             continue
         if not payees_compatible(t.counterparty_raw, parsed.counterparty_raw):
             continue
-        linked_sources = set(
-            session.scalars(select(IngestEvent.source).where(IngestEvent.transaction_id == t.id))
-        )
-        if opposite in linked_sources and source not in linked_sources:
-            eligible.append(t)
+        ev_rows = session.execute(
+            select(IngestEvent.source, IngestEvent.received_at).where(
+                IngestEvent.transaction_id == t.id
+            )
+        ).all()
+        linked_sources = {src for src, _ in ev_rows}
+        if opposite not in linked_sources or source in linked_sources:
+            continue
+        opp_times = [rec.astimezone(UTC) for src, rec in ev_rows if src == opposite and rec]
+        opp_received = min(opp_times) if opp_times else None
+        # Live notifications are real-time: never attach to an older SMS received >5 min earlier.
+        if (
+            source == "notification"
+            and incoming_received is not None
+            and opp_received is not None
+            and (incoming_received - opp_received) > NOTIF_AFTER_SMS_MAX
+        ):
+            continue
+        t_anchor = t.txn_time_utc if (not t.time_inferred or opp_received is None) else opp_received
+        eligible.append((t, t_anchor, opp_received))
 
     if not eligible:
         return []
 
-    # Stage 1: tight real-time / explicit-time match (±2 min around anchor).
+    # Stage 1: tight real-time / explicit-time match (±2 min around real clock anchors).
     tight = sorted(
-        (t for t in eligible if abs(t.txn_time_utc - anchor) <= CROSS_SOURCE_TIGHT_WINDOW),
-        key=lambda t: abs(t.txn_time_utc - anchor),
+        ((t, ta) for t, ta, _ in eligible if abs(ta - anchor) <= CROSS_SOURCE_TIGHT_WINDOW),
+        key=lambda pair: abs(pair[1] - anchor),
     )
     if len(tight) == 1:
-        return tight
+        return [tight[0][0]]
     if len(tight) > 1:
-        best_gap = abs(tight[0].txn_time_utc - anchor)
-        second_gap = abs(tight[1].txn_time_utc - anchor)
+        best_gap = abs(tight[0][1] - anchor)
+        second_gap = abs(tight[1][1] - anchor)
+        tight_txns = [t for t, _ in tight]
         if (
             best_gap <= CROSS_SOURCE_EXACT_GAP
             and (second_gap - best_gap) >= CROSS_SOURCE_MIN_SEPARATION
         ):
-            return [tight[0]]
-        if _same_simultaneous_twins(tight):
-            return [tight[0]]
-        return tight
+            return [tight_txns[0]]
+        if _same_simultaneous_twins(tight_txns):
+            return [tight_txns[0]]
+        return tight_txns
 
-    # Stage 2: delayed SMS fallback (±2 h or same IST day if date-only).
-    return eligible
+    # Stage 2 (D-171): delayed SMS -> earlier notification ONLY (never notification -> older SMS).
+    if source != "sms":
+        return []
+    delayed = [
+        t
+        for t, ta, opp_rec in eligible
+        if (
+            incoming_received is None
+            or opp_rec is None
+            or incoming_received >= opp_rec - NOTIF_AFTER_SMS_MAX
+        )
+        and (
+            parsed.time_inferred or abs(t.txn_time_utc - parsed.txn_time_utc) <= CROSS_SOURCE_WINDOW
+        )
+    ]
+    return delayed
 
 
 def _same_simultaneous_twins(txns: list[Transaction]) -> bool:
