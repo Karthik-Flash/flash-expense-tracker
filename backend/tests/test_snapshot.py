@@ -47,9 +47,12 @@ def test_shape(client, data) -> None:
     assert set(s) == {
         "schema_version", "generated_at", "owner_id", "engine_versions", "months",
         "transactions", "todo", "labels", "categories", "people", "profile", "devices", "sms",
-        "account", "admin", "paybacks",
+        "account", "admin", "paybacks", "splits",
     }  # fmt: skip
-    assert s["profile"]["settings"] == {"count_investments_in_spent": True}  # D-156 default
+    assert s["profile"]["settings"] == {
+        "count_investments_in_spent": True,
+        "upi_vpa": None,
+    }  # D-156, D-173 default
     # The FAKE friend credit (H02, test.user@okaxis) pays back the one payment to them.
     assert [x["status"] for x in s["paybacks"]] == ["linked"]
     assert s["account"]["role"] == "admin"  # AUTH_USERS' login, the seed (D-129)
