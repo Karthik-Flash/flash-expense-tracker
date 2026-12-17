@@ -6,7 +6,15 @@ Status, open items and where things are. Updated after every task. The commands 
 
 ## Status
 
-**P0/P1 Data-Integrity Hotfix implemented on `fix/p0-legacy-dedupe-insights-notif`** (17 Dec 2026):
+**UpgradePhase 3 + Foundation Seal + UI Polish implemented on `feat/phase3-bill-splitting-ui-polish`** (17 Dec 2026):
+Sealed Stage 2 cross-source dedup asymmetry (`store.py`, D-171: delayed SMS → earlier notification
+only), fixed window-level swipe-left drawer across all tabs and redesigned `To-do` into a crisp
+card-based inbox (D-172), and shipped Single-Player Bill Splitting (D-173): migration `0022`
+(`splits`, `split_shares`, `owner_settings.upi_vpa`), 4 idempotent split/settle routes (59 routes
+in `test_isolation.py`), offline-safe `Split.tsx` (Equal/Itemized + linked payback settlement),
+People owed banners, and a static ~2.5 KB zero-backend `/pay` UPI redirect page (`public/pay.html`).
+
+**P0/P1 Data-Integrity Hotfix merged to `main` and applied to production** (17 Dec 2026):
 Fixed three production regressions observed on the Galaxy A55: (1) added migration `0021` to
 backfill `transactions.utr_norm`, legacy-safe pre-Phase-1 dedup matching in `store.py` (UTR +
 legacy `ref` key + 1-to-1 ref-less `TransactionSource` SMS matching), and dry-run-first recovery
@@ -49,8 +57,8 @@ per-credit answers, the back button, categorise-1.4.0, To-do clean-up and weekly
 Tags: `phase-5-done`, `phase-5-final`, `phase-5-wrapped`.
 
 Engine versions: `hdfc-1.3.0`, `sbi-1.1.0`, `generic-1.1.0`, `notif-1.0.0`, `stmt-hdfc-1.1.0`,
-`merchant-1.2.0`, `reconcile-1.8.0`, `categorise-1.4.0`. Alembic head: `0021`. Decisions:
-D-001 to D-170 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
+`merchant-1.2.0`, `reconcile-1.8.0`, `categorise-1.4.0`. Alembic head: `0022`. Decisions:
+D-001 to D-173 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
 [CHANGELOG.md](CHANGELOG.md). The per-task log of Phases 0 to 5 is in git history (tag
 `phase-5-final`).
 
