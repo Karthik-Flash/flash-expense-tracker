@@ -2216,3 +2216,24 @@ token + `Idempotency-Key`, strictly scoped to `device.owner_id`, checked in `tes
 
 `GZipMiddleware(minimum_size=500)` in `backend/app/main.py` compresses smaller JSON responses
 (ingest responses, summaries, analytics) to reduce Render/Supabase egress overhead.
+
+## D-163 Delayed Indian bank SMS deduplication hardening (2026-12-17)
+
+Extends D-160 to handle real-world 30–90+ minute Indian bank SMS delivery delays and carrier
+redeliveries without losing legitimate identical ₹50 payments:
+- **Tier 1 (UTR):** Confirmed time-unbounded (`utr_key(direction, amount_paise, utr_norm)` has
+  no window cap, so a UTR-bearing SMS arriving hours or days later always merges cleanly).
+- **Tier 3 (Cross-source notification ↔ SMS):** `_cross_source_matches()` compares parsed
+  in-body `txn_time_utc` (preferred over SMS `received_at`) and auto-upgrades in-place (SMS
+  fields win, preserving notification's exact clock time when the delayed SMS is date-only)
+  when **exactly 1** compatible unlinked opposite-source match exists within **±2 hours** OR on
+  the **same IST calendar day** when either side has `time_inferred=True`. When **>1** match
+  exists (e.g. two genuine ₹50 payments 5 min apart), nothing is silently dropped;
+  `DuplicateCandidate(rule="cross_source_2h")` rows are created for To-do.
+- **Android telecom redelivery & rescan safety (`SmsQueue.kt` DB v4, `Wire.kt`):**
+  - Exact ref-less SMS redelivered 60+ min later on the same IST day falls outside the ±10 min
+    `recent_sms` window (`occIndex = 0`) and collides on the permanent `uploaded_events` ledger.
+  - Explicit-timestamp SMS (`timeInferred=false`) derive their hash `istDay` from in-body
+    `txnTimeUtc` so carrier redeliveries across IST midnight also collapse cleanly.
+  - `seen_inbox_ids` tracks processed Telephony `_id`s so 10-min overlap rescans or "Scan
+    history again" never re-count an inbox row in `recent_sms`.

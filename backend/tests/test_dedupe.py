@@ -134,9 +134,12 @@ def test_canonical_utr_and_bank_agnostic_tier1_key() -> None:
     assert canonical_utr("123456") is None  # short card auth code: never Tier 1 UTR
     assert canonical_utr("612300000001", ("mandate_reference",)) is None
 
-    # Same canonical UTR across different bank codes (SMS "HDFC" vs notification "GPAY") merges!
-    sms_txn = dataclasses.replace(MONEY, bank="HDFC", reference="612300000001")
-    notif_txn = dataclasses.replace(MONEY, bank="GPAY", reference="612300000001")
+    # Same canonical UTR across different bank codes (SMS "HDFC" vs notification "GPAY") merges
+    # with no time-window cap (even hours/days later).
+    sms_txn = dataclasses.replace(
+        MONEY, bank="HDFC", reference="612300000001", txn_time_utc=T + timedelta(hours=5)
+    )
+    notif_txn = dataclasses.replace(MONEY, bank="GPAY", reference="612300000001", txn_time_utc=T)
     assert event_key(sms_txn, "sms", "h1") == event_key(notif_txn, "notification", "h2")
     assert transaction_key(sms_txn, "r1") == event_key(notif_txn, "notification", "h2")
 

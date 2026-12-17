@@ -199,9 +199,12 @@ def _event(
     reference: str | None = "612300000001",
     utr_norm: str | None = "612300000001",
     when=WHEN,
+    received_at=None,
+    time_inferred: bool = True,
     quick_action: str | None = None,
 ) -> dict:
     iso = when.isoformat().replace("+00:00", "Z")
+    rec_iso = (received_at or when).isoformat().replace("+00:00", "Z")
     return {
         "client_event_hash": event_hash,
         "source": source,
@@ -220,8 +223,8 @@ def _event(
         "utr_norm": utr_norm,
         "balance_paise": None,
         "txn_time_utc": iso,
-        "time_inferred": True,
-        "received_at_utc": iso,
+        "time_inferred": time_inferred,
+        "received_at_utc": rec_iso,
         "hints": [],
         "quick_action": quick_action,
     }
@@ -359,7 +362,222 @@ def test_tier1_and_tier3_cross_source_dedup_and_same_minute_50_rupee_safety(
     assert _upload_events(client, token, s_amb).json()["counts"]["stored"] == 1
     with sessionmaker(db_engine)() as s:
         cands = s.scalars(
-            select(DuplicateCandidate).where(DuplicateCandidate.rule == "cross_source_3min")
+            select(DuplicateCandidate).where(DuplicateCandidate.rule == "cross_source_2h")
+        ).all()
+        assert len(cands) == 2
+
+
+def test_delayed_bank_sms_dedup_tier1_and_tier3_scenarios(client, db_engine, token) -> None:
+    """Real-world 1-hour+ delayed Indian bank SMS scenarios (D-163)."""
+    from app.models import DuplicateCandidate
+
+    # 0. Tier 1 UTR has NO time-window cap: notification at T+0 + SMS at T+5h merges cleanly.
+    t0 = WHEN
+    notif_utr = _event(
+        "e0" + "0" * 62,
+        source="notification",
+        bank="GPAY",
+        amount_paise=42000,
+        account_last4=None,
+        counterparty="Test Mart",
+        reference="612300000501",
+        utr_norm="612300000501",
+        when=t0,
+        time_inferred=False,
+    )
+    sms_utr_5h = _event(
+        "e0" + "1" * 62,
+        source="sms",
+        bank="HDFC",
+        amount_paise=42000,
+        account_last4="0001",
+        counterparty="TEST MART",
+        reference="612300000501",
+        utr_norm="612300000501",
+        when=t0 + timedelta(hours=5),
+        received_at=t0 + timedelta(hours=5),
+        time_inferred=True,
+    )
+    assert _upload_events(client, token, notif_utr).json()["counts"]["stored"] == 1
+    assert _upload_events(client, token, sms_utr_5h).json()["counts"]["merged"] == 1
+
+    # 1. Notification at T+0 (no UTR) + Bank SMS at T+75 min (with UTR, body time = T+0) -> 1 txn
+    t1 = WHEN + timedelta(days=1)
+    n1 = _event(
+        "e1" + "0" * 62,
+        source="notification",
+        bank="GPAY",
+        amount_paise=18500,
+        account_last4=None,
+        counterparty="Test Roasters",
+        reference=None,
+        utr_norm=None,
+        when=t1,
+        time_inferred=False,
+    )
+    s1 = _event(
+        "e1" + "1" * 62,
+        source="sms",
+        bank="HDFC",
+        amount_paise=18500,
+        account_last4="0001",
+        counterparty="TEST ROASTERS",
+        reference="612300000502",
+        utr_norm="612300000502",
+        when=t1,  # in-body timestamp = T+0
+        received_at=t1 + timedelta(minutes=75),
+        time_inferred=False,
+    )
+    assert _upload_events(client, token, n1).json()["counts"]["stored"] == 1
+    assert _upload_events(client, token, s1).json()["counts"]["merged"] == 1
+    with sessionmaker(db_engine)() as s:
+        roasters = s.scalars(select(Transaction).where(Transaction.amount_paise == 18500)).all()
+        assert len(roasters) == 1
+        assert roasters[0].bank == "HDFC" and roasters[0].utr_norm == "612300000502"
+
+    # 2. Notification at T+0 (no UTR) + Date-only Bank SMS at T+75 min (and T+4h same IST day,
+    #    time_inferred=True, compatible payee) -> merges into 1 txn keeping T+0 timestamp.
+    t2 = WHEN + timedelta(days=2)  # 04:30 UTC = 10:00 IST
+    n2 = _event(
+        "e2" + "0" * 62,
+        source="notification",
+        bank="PHONEPE",
+        amount_paise=29900,
+        account_last4=None,
+        counterparty="Metro Pharmacy",
+        reference=None,
+        utr_norm=None,
+        when=t2,
+        time_inferred=False,
+    )
+    s2 = _event(
+        "e2" + "1" * 62,
+        source="sms",
+        bank="HDFC",
+        amount_paise=29900,
+        account_last4="0001",
+        counterparty="METRO PHARMACY",
+        reference="612300000503",
+        utr_norm="612300000503",
+        when=t2 + timedelta(minutes=75),  # inferred from delayed received_at
+        received_at=t2 + timedelta(minutes=75),
+        time_inferred=True,
+    )
+    assert _upload_events(client, token, n2).json()["counts"]["stored"] == 1
+    assert _upload_events(client, token, s2).json()["counts"]["merged"] == 1
+    with sessionmaker(db_engine)() as s:
+        pharm = s.scalars(select(Transaction).where(Transaction.amount_paise == 29900)).all()
+        assert len(pharm) == 1
+        assert pharm[0].bank == "HDFC" and pharm[0].utr_norm == "612300000503"
+        assert pharm[0].txn_time_utc == t2 and pharm[0].time_inferred is False
+
+    # Same IST day date-only SMS even 4 hours later still merges cleanly when unique.
+    t2b = WHEN + timedelta(days=3)
+    n2b = _event(
+        "e2" + "2" * 62,
+        source="notification",
+        bank="GPAY",
+        amount_paise=31500,
+        account_last4=None,
+        counterparty="Book Corner",
+        reference=None,
+        utr_norm=None,
+        when=t2b,
+        time_inferred=False,
+    )
+    s2b = _event(
+        "e2" + "3" * 62,
+        source="sms",
+        bank="SBI",
+        amount_paise=31500,
+        account_last4="0009",
+        counterparty="BOOK CORNER",
+        reference=None,
+        utr_norm=None,
+        when=t2b + timedelta(hours=4),
+        received_at=t2b + timedelta(hours=4),
+        time_inferred=True,
+    )
+    assert _upload_events(client, token, n2b).json()["counts"]["stored"] == 1
+    assert _upload_events(client, token, s2b).json()["counts"]["merged"] == 1
+
+    # Explicit timestamps >2h apart on the same IST day must NOT auto-merge.
+    t2c = WHEN + timedelta(days=4)
+    n2c = _event(
+        "e2" + "4" * 62,
+        source="notification",
+        bank="GPAY",
+        amount_paise=11000,
+        account_last4=None,
+        counterparty="Tea House",
+        reference=None,
+        utr_norm=None,
+        when=t2c,
+        time_inferred=False,
+    )
+    s2c = _event(
+        "e2" + "5" * 62,
+        source="sms",
+        bank="HDFC",
+        amount_paise=11000,
+        account_last4="0001",
+        counterparty="TEA HOUSE",
+        reference=None,
+        utr_norm=None,
+        when=t2c + timedelta(hours=3),
+        received_at=t2c + timedelta(hours=3),
+        time_inferred=False,
+    )
+    assert _upload_events(client, token, n2c).json()["counts"]["stored"] == 1
+    assert _upload_events(client, token, s2c).json()["counts"]["stored"] == 1
+
+    # 3. Two genuine ₹50 ref-less transactions 5 min apart + 1 delayed SMS at T+75 min ->
+    #    must NOT silently drop either transaction (flags safe DuplicateCandidate rows).
+    t3 = WHEN + timedelta(days=5)
+    p50_a = _event(
+        "e3" + "0" * 62,
+        source="notification",
+        bank="GPAY",
+        amount_paise=5000,
+        account_last4=None,
+        counterparty="Chai Point",
+        reference=None,
+        utr_norm=None,
+        when=t3,
+        time_inferred=False,
+    )
+    p50_b = _event(
+        "e3" + "1" * 62,
+        source="notification",
+        bank="GPAY",
+        amount_paise=5000,
+        account_last4=None,
+        counterparty="Chai Point",
+        reference=None,
+        utr_norm=None,
+        when=t3 + timedelta(minutes=5),
+        time_inferred=False,
+    )
+    sms_50_delayed = _event(
+        "e3" + "2" * 62,
+        source="sms",
+        bank="HDFC",
+        amount_paise=5000,
+        account_last4="0001",
+        counterparty="CHAI POINT",
+        reference="612300000504",
+        utr_norm="612300000504",
+        when=t3 + timedelta(minutes=75),
+        received_at=t3 + timedelta(minutes=75),
+        time_inferred=True,
+    )
+    assert _upload_events(client, token, p50_a, p50_b).json()["counts"]["stored"] == 2
+    assert _upload_events(client, token, sms_50_delayed).json()["counts"]["stored"] == 1
+    with sessionmaker(db_engine)() as s:
+        fifty_txns = s.scalars(select(Transaction).where(Transaction.amount_paise == 5000)).all()
+        assert len(fifty_txns) == 3  # zero silent drops
+        cands = s.scalars(
+            select(DuplicateCandidate).where(DuplicateCandidate.rule == "cross_source_2h")
         ).all()
         assert len(cands) == 2
 

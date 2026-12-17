@@ -9,13 +9,15 @@ import app.flashexpense.android.parser.ParsedEvent
 import java.util.UUID
 
 /**
- * On-device structured event queue (DB version 3). ZERO raw SMS bodies are stored here.
+ * On-device structured event queue (DB version 4). ZERO raw SMS bodies are stored here.
  *
  * Tables:
  * - `ready_events`: parsed structured transactions awaiting POST /api/v1/ingest/transactions;
  *   optionally carries `quick_action` if the user tapped a notification button before upload.
  * - `uploaded_events`: permanent hash ledger (`event_hash` PK) so 3/6/12-month historical
- *   rescans never re-upload already-ingested SMS.
+ *   rescans and delayed carrier SMS redeliveries never re-upload already-ingested SMS.
+ * - `seen_inbox_ids`: local Telephony `_id` set so 10-min overlap rescans and "Scan history
+ *   again" never re-count an already-processed inbox row in `recent_sms`.
  * - `recent_sms`: local-only SHA-256 hashes of normalised SMS bodies (30-day rolling window)
  *   for live vs inbox reconciliation within ±10 min and occurrence indexing for repeated ₹50 SMS.
  * - `pending_actions`: durable queue of one-tap notification actions (`payback_yes` /
@@ -24,7 +26,7 @@ import java.util.UUID
  *   synced from the web snapshot for instant offline notifications.
  * - `events`: last 100 diagnostic status entries (codes & counts only).
  */
-class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", null, 3) {
+class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", null, 4) {
     data class Event(val atMs: Long, val type: String, val detail: String)
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -63,6 +65,7 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
                 "event_hash TEXT PRIMARY KEY, " +
                 "event_ms INTEGER NOT NULL)",
         )
+        db.execSQL("CREATE TABLE IF NOT EXISTS seen_inbox_ids (msg_id TEXT PRIMARY KEY)")
         db.execSQL(
             "CREATE TABLE IF NOT EXISTS recent_sms (" +
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
@@ -103,6 +106,8 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
             db.execSQL("DROP TABLE IF EXISTS awaiting")
             db.execSQL("DROP TABLE IF EXISTS seen")
             createV3(db)
+        } else if (oldVersion < 4) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS seen_inbox_ids (msg_id TEXT PRIMARY KEY)")
         }
     }
 
@@ -119,12 +124,27 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
         origin: String,
         notify: Boolean,
         nowMs: Long = System.currentTimeMillis(),
+        inboxMsgId: String? = null,
     ): QueuedEvent? {
         if (!parsed.isMoney) return null
         val bHash = MoneyAndTime.bodyHash(body)
         val db = writableDatabase
         db.beginTransaction()
         try {
+            if (inboxMsgId != null) {
+                val seenInbox = db.rawQuery("SELECT 1 FROM seen_inbox_ids WHERE msg_id = ?", arrayOf(inboxMsgId))
+                    .use { it.moveToFirst() }
+                if (seenInbox) {
+                    db.setTransactionSuccessful()
+                    return null
+                }
+                db.insertWithOnConflict(
+                    "seen_inbox_ids",
+                    null,
+                    ContentValues().apply { put("msg_id", inboxMsgId) },
+                    SQLiteDatabase.CONFLICT_IGNORE,
+                )
+            }
             val origins = ArrayList<String>()
             db.rawQuery(
                 "SELECT origin FROM recent_sms WHERE sender_core = ? AND body_hash = ? AND event_ms BETWEEN ? AND ?",
@@ -149,7 +169,8 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
                 db.setTransactionSuccessful()
                 return null
             }
-            val eventHash = EventDedup.eventHash(senderCore, bHash, receivedMs, decision.occIndex)
+            val istDay = EventDedup.eventIstDay(parsed.txnTimeUtc, parsed.timeInferred, receivedMs)
+            val eventHash = EventDedup.eventHash(senderCore, bHash, receivedMs, decision.occIndex, istDay)
             val alreadyUploaded = db.rawQuery("SELECT 1 FROM uploaded_events WHERE event_hash = ?", arrayOf(eventHash))
                 .use { it.moveToFirst() }
             if (alreadyUploaded) {
@@ -380,6 +401,7 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
         writableDatabase.apply {
             execSQL("DELETE FROM ready_events")
             execSQL("DELETE FROM uploaded_events")
+            execSQL("DELETE FROM seen_inbox_ids")
             execSQL("DELETE FROM recent_sms")
             execSQL("DELETE FROM pending_actions")
             execSQL("DELETE FROM merchant_cache")

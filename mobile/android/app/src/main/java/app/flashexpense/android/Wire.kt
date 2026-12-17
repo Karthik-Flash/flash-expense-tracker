@@ -130,8 +130,21 @@ object EventDedup {
         return if (other > mine) Decision(isTwin = true, occIndex = mine) else Decision(isTwin = false, occIndex = mine)
     }
 
-    fun eventHash(senderCore: String, normBodyHash: String, receivedMs: Long, occIndex: Int): String =
-        MoneyAndTime.smsEventHash(senderCore, normBodyHash, MoneyAndTime.istDay(receivedMs), occIndex)
+    fun eventIstDay(txnTimeUtc: String?, timeInferred: Boolean?, receivedMs: Long): String {
+        if (timeInferred == false && !txnTimeUtc.isNullOrBlank()) {
+            val parsedMs = runCatching { Instant.parse(txnTimeUtc).toEpochMilli() }.getOrNull()
+            if (parsedMs != null) return MoneyAndTime.istDay(parsedMs)
+        }
+        return MoneyAndTime.istDay(receivedMs)
+    }
+
+    fun eventHash(
+        senderCore: String,
+        normBodyHash: String,
+        receivedMs: Long,
+        occIndex: Int,
+        istDay: String = MoneyAndTime.istDay(receivedMs),
+    ): String = MoneyAndTime.smsEventHash(senderCore, normBodyHash, istDay, occIndex)
 }
 
 /**

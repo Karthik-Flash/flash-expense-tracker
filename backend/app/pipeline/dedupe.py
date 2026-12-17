@@ -9,8 +9,9 @@
   SMS + push notification alerts for the same payment even when bank codes differ.
 - Tier 2 (Event-scoped key for ref-less transactions): structured on-device events use
   ("evt", source, client_event_hash), eliminating same-minute ₹50 false merges.
-- Tier 3 (±3 min cross-source notification <-> SMS upgrade window): handled in store.py
-  when exactly one compatible opposite-source transaction exists; >1 records DuplicateCandidate.
+- Tier 3 (±2 h / same IST calendar day for date-only SMS cross-source notification <-> SMS
+  upgrade window): handled in store.py when exactly one compatible opposite-source
+  transaction exists; >1 records DuplicateCandidate.
 """
 
 import hashlib
@@ -27,9 +28,9 @@ from app.engine.parsers.generic import HINT as GENERIC
 SEP = "\x1f"  # unit separator: cannot occur in sender IDs, never ambiguous
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 CANDIDATE_WINDOW = timedelta(minutes=10)
-CROSS_SOURCE_WINDOW = timedelta(minutes=3)
+CROSS_SOURCE_WINDOW = timedelta(hours=2)
 CANDIDATE_RULE = "same_amount_10min"
-CROSS_SOURCE_CANDIDATE_RULE = "cross_source_3min"
+CROSS_SOURCE_CANDIDATE_RULE = "cross_source_2h"
 # Engine hint: the reference identifies a mandate, not one payment (it repeats
 # every month), so it must not merge charges.
 MANDATE_REFERENCE = "mandate_reference"

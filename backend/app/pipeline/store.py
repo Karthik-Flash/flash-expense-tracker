@@ -8,13 +8,14 @@ import re
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.engine import ParsedMessage, Unknown, parse_message
 from app.engine.parsers import PARSERS, generic, parser_version
+from app.engine.reconcile import IST
 from app.models import (
     DuplicateCandidate,
     IngestEvent,
@@ -327,25 +328,41 @@ def _cross_source_matches(
     utr: str | None,
     source: str,
 ) -> list[Transaction]:
-    """Tier 3: active transactions within ±3 min of the opposite source class (notification <->
-    sms), same direction & amount, compatible payees, and not two different canonical UTRs."""
+    """Tier 3: active transactions of the opposite source class (notification <-> sms),
+    same direction & amount, compatible payees, and not two different canonical UTRs.
+
+    Compares parsed in-body `txn_time_utc` (preferred over SMS received_at):
+    - matches within ±2 hours (handles 30-90+ min delayed Indian bank SMS), OR
+    - matches on the same IST calendar day when either side has `time_inferred=True`
+      (date-only SMS templates without a clock time).
+    """
     if source not in ("sms", "notification") or parsed.txn_time_utc is None:
         return []
     opposite = "notification" if source == "sms" else "sms"
+    parsed_ist = parsed.txn_time_utc.astimezone(IST)
+    day_start = datetime(parsed_ist.year, parsed_ist.month, parsed_ist.day, tzinfo=IST).astimezone(
+        UTC
+    )
+    day_end = day_start + timedelta(days=1) - timedelta(microseconds=1)
+    lo = min(parsed.txn_time_utc - CROSS_SOURCE_WINDOW, day_start)
+    hi = max(parsed.txn_time_utc + CROSS_SOURCE_WINDOW, day_end)
     nearby = session.scalars(
         select(Transaction).where(
             Transaction.owner_id == owner_id,
             Transaction.status == "active",
             Transaction.direction == parsed.direction,
             Transaction.amount_paise == parsed.amount_paise,
-            Transaction.txn_time_utc.between(
-                parsed.txn_time_utc - CROSS_SOURCE_WINDOW,
-                parsed.txn_time_utc + CROSS_SOURCE_WINDOW,
-            ),
+            Transaction.txn_time_utc.between(lo, hi),
         )
     ).all()
     out: list[Transaction] = []
     for t in nearby:
+        within_window = abs(t.txn_time_utc - parsed.txn_time_utc) <= CROSS_SOURCE_WINDOW
+        same_ist_day = (parsed.time_inferred or t.time_inferred) and (
+            t.txn_time_utc.astimezone(IST).date() == parsed_ist.date()
+        )
+        if not (within_window or same_ist_day):
+            continue
         if utr and t.utr_norm and utr != t.utr_norm:
             continue
         if not payees_compatible(t.counterparty_raw, parsed.counterparty_raw):

@@ -9,8 +9,9 @@ Status, open items and where things are. Updated after every task. The commands 
 **UpgradePhase 1 + 1.1 implemented on `feat/phase1-on-device-parser-instant-notify`** (17 Dec 2026):
 100% on-device Kotlin SMS parsing (`ParserEngine.kt` + shared declarative `shared/rules/` JSON),
 zero raw-SMS transmission/storage for phone uploads (`POST /api/v1/ingest/transactions`,
-`ingest_events`), 3-tier deduplication (bank-agnostic UTR, event-scoped ref-less key, ±3 min
-cross-source upgrade window), generic fallback for HDFC/SBI, H10 reversal reconciliation +
+`ingest_events`), 3-tier deduplication (time-unbounded bank-agnostic UTR, event-scoped ref-less
+key, ±2 h / same-IST-day date-only cross-source upgrade window + Android `seen_inbox_ids` &
+telecom-redelivery hardening), generic fallback for HDFC/SBI, H10 reversal reconciliation +
 `RF_same_utr`, instant local notifications (<20 ms) with local merchant cache, one-tap
 "Paid back" / "Not paid back" notification actions (`NotificationActionReceiver` +
 `POST /api/v1/ingest/actions`), and `GZipMiddleware(minimum_size=500)`.
@@ -22,7 +23,7 @@ Tags: `phase-5-done`, `phase-5-final`, `phase-5-wrapped`.
 
 Engine versions: `hdfc-1.3.0`, `sbi-1.1.0`, `generic-1.1.0`, `stmt-hdfc-1.1.0`,
 `merchant-1.2.0`, `reconcile-1.8.0`, `categorise-1.4.0`. Alembic head: `0020`. Decisions:
-D-001 to D-162 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
+D-001 to D-163 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
 [CHANGELOG.md](CHANGELOG.md). The per-task log of Phases 0 to 5 is in git history (tag
 `phase-5-final`).
 

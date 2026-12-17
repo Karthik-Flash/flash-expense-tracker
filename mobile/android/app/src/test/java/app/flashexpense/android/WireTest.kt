@@ -89,6 +89,47 @@ class WireTest {
     }
 
     @Test
+    fun telecomRedeliveryHoursLaterCollapsesWhileTwo50RupeePaymentsStaySeparate() {
+        // 1. Carrier redelivers exact same ref-less SMS 75 min later on same IST day:
+        //    Outside ±10 min `recent_sms` window -> existingOrigins = empty -> occIndex = 0 ->
+        //    IDENTICAL client_event_hash, permanently suppressed by `uploaded_events`.
+        val t0 = java.time.Instant.parse("2026-03-10T04:30:00Z").toEpochMilli() // 10:00 IST
+        val tPlus75m = t0 + 75 * 60_000L // 11:15 IST (same IST day, >10 min later)
+        val bodyHash = app.flashexpense.android.parser.MoneyAndTime.bodyHash("Spent Rs.50 From HDFC Bank Card x0002 At CHAI POINT")
+
+        val firstDecision = EventDedup.classify(emptyList(), "live")
+        val redeliveryDecision = EventDedup.classify(emptyList(), "live") // >10 min later -> empty recent window
+        assertEquals(0, firstDecision.occIndex)
+        assertEquals(0, redeliveryDecision.occIndex)
+        val hashFirst = EventDedup.eventHash("HDFCBK", bodyHash, t0, firstDecision.occIndex)
+        val hashRedelivery = EventDedup.eventHash("HDFCBK", bodyHash, tPlus75m, redeliveryDecision.occIndex)
+        assertEquals(hashFirst, hashRedelivery)
+
+        // 2. Explicit-timestamp SMS redelivered across IST midnight (23:50 IST -> 00:40 next IST day):
+        //    Using in-body txnTimeUtc IST day keeps the exact same hash so `uploaded_events` suppresses it.
+        val lateNightTxn = "2026-03-10T18:20:00Z" // 23:50 IST on 2026-03-10
+        val receivedSameNight = java.time.Instant.parse("2026-03-10T18:20:05Z").toEpochMilli()
+        val redeliveredNextDay = java.time.Instant.parse("2026-03-10T19:10:00Z").toEpochMilli() // 00:40 IST on 2026-03-11
+        val day1 = EventDedup.eventIstDay(lateNightTxn, timeInferred = false, receivedMs = receivedSameNight)
+        val day2 = EventDedup.eventIstDay(lateNightTxn, timeInferred = false, receivedMs = redeliveredNextDay)
+        assertEquals("2026-03-10", day1)
+        assertEquals(day1, day2)
+        assertEquals(
+            EventDedup.eventHash("HDFCBK", bodyHash, receivedSameNight, 0, day1),
+            EventDedup.eventHash("HDFCBK", bodyHash, redeliveredNextDay, 0, day2),
+        )
+
+        // 3. Two genuinely separate ₹50 ref-less payments 5 min apart (within ±10 min window):
+        //    occIndex = 0 vs 1 -> DISTINCT hashes so both payments are preserved.
+        val tPlus5m = t0 + 5 * 60_000L
+        val secondPaymentDecision = EventDedup.classify(listOf("live", "inbox"), "live")
+        assertFalse(secondPaymentDecision.isTwin)
+        assertEquals(1, secondPaymentDecision.occIndex)
+        val hashSecondPayment = EventDedup.eventHash("HDFCBK", bodyHash, tPlus5m, secondPaymentDecision.occIndex)
+        assertNotEquals(hashFirst, hashSecondPayment)
+    }
+
+    @Test
     fun theInboxDateIsSentToTheMillisecond() {
         assertEquals("2026-03-10T06:00:00.123Z", Wire.isoUtc(1_773_122_400_123L))
         assertEquals("2026-03-10T06:00:00Z", Wire.isoUtc(1_773_122_400_000L))

@@ -160,6 +160,7 @@ object Sync {
                     origin = "inbox",
                     notify = shouldNotify,
                     nowMs = now,
+                    inboxMsgId = row.msgId,
                 )
                 if (queued != null) added++
             }
