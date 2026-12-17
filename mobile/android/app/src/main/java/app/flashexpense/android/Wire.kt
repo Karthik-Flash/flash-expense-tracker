@@ -46,7 +46,9 @@ data class QueuedEvent(
     val receivedAtUtc: String,
     val receivedMs: Long,
     val hints: List<String> = emptyList(),
-    val quickAction: String? = null, // payback_yes | payback_no | null
+    val quickAction: String? = null, // payback_yes | payback_no | set_category | ignore | null
+    val quickCategory: String? = null,
+    val quickScope: String? = null, // merchant | txn | null
     val notify: Boolean = false,
 ) {
     companion object {
@@ -89,8 +91,16 @@ data class QueuedEvent(
 data class QueuedAction(
     val opId: String,
     val clientEventHash: String,
-    val action: String, // payback_yes | payback_no
+    val action: String, // payback_yes | payback_no | set_category | ignore
     val createdMs: Long,
+    val category: String? = null,
+    val scope: String? = null, // merchant | txn | null
+)
+
+/** Compact local category entry synced from snapshot for QuickCategoriseActivity. */
+data class CachedCategory(
+    val slug: String,
+    val name: String,
 )
 
 /** Compact local merchant/VPA override entry synced from snapshot for instant offline notifications. */
@@ -145,6 +155,45 @@ object EventDedup {
         occIndex: Int,
         istDay: String = MoneyAndTime.istDay(receivedMs),
     ): String = MoneyAndTime.smsEventHash(senderCore, normBodyHash, istDay, occIndex)
+
+    /** Fingerprint for Samsung/OEM re-posts of the exact same notification instance. */
+    fun notifFingerprint(pkg: String, sbnKey: String, postTimeMs: Long, normTextHash: String): String =
+        MoneyAndTime.sha256Hex("notif_fp", pkg, sbnKey, postTimeMs, normTextHash)
+
+    /** Deterministic event hash for parsed push notifications (independent of sbn.key). */
+    fun notifEventHash(
+        appCode: String,
+        direction: String,
+        amountPaise: Long,
+        normTextHash: String,
+        postTimeMs: Long,
+        occIndex: Int,
+    ): String = MoneyAndTime.sha256Hex(
+        "notif",
+        appCode,
+        direction,
+        amountPaise,
+        normTextHash,
+        MoneyAndTime.istDay(postTimeMs),
+        occIndex,
+    )
+
+    /** True when raw counterparty text looks like a pure/masked UPI ID rather than a human name. */
+    fun isVpaOnly(raw: String?): Boolean {
+        val s = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        return '@' in s && ' ' !in s
+    }
+
+    /** Combine a clean human/merchant name with a VPA when two cross-source alerts arrive together. */
+    fun mergeDisplayPayee(first: String?, second: String?): String? {
+        val a = first?.trim()?.takeIf { it.isNotEmpty() }
+        val b = second?.trim()?.takeIf { it.isNotEmpty() }
+        if (a == null) return b
+        if (b == null) return a
+        if (isVpaOnly(a) && !isVpaOnly(b)) return b
+        if (isVpaOnly(b) && !isVpaOnly(a)) return a
+        return if (b.length > a.length && !b.contains('*')) b else a
+    }
 }
 
 /**
@@ -211,14 +260,43 @@ object Wire {
             append("\"time_inferred\":${e.timeInferred},")
             append("\"received_at_utc\":${quote(e.receivedAtUtc)},")
             append("\"hints\":$hintsJson,")
-            append("\"quick_action\":${optStr(e.quickAction)}")
+            append("\"quick_action\":${optStr(e.quickAction)},")
+            append("\"quick_category\":${optStr(e.quickCategory)},")
+            append("\"quick_scope\":${optStr(e.quickScope)}")
             append('}')
         }
     }
 
     /** POST /api/v1/ingest/actions body for one-tap notification actions. */
-    fun actionJson(action: QueuedAction): String =
-        "{\"client_event_hash\":${quote(action.clientEventHash)},\"action\":${quote(action.action)}}"
+    fun actionJson(action: QueuedAction): String = buildString {
+        append("{\"client_event_hash\":${quote(action.clientEventHash)},\"action\":${quote(action.action)}")
+        if (action.category != null) append(",\"category\":${quote(action.category)}")
+        if (action.scope != null) append(",\"scope\":${quote(action.scope)}")
+        append('}')
+    }
+
+    /** Fallback spending categories matching backend/app/engine/categorise.py when offline before first sync. */
+    val DEFAULT_CATEGORIES: List<CachedCategory> = listOf(
+        CachedCategory("food_drinks", "Food & Drinks"),
+        CachedCategory("groceries", "Groceries"),
+        CachedCategory("travel", "Travel"),
+        CachedCategory("shopping", "Shopping"),
+        CachedCategory("bills_recharges", "Bills & Recharges"),
+        CachedCategory("subscriptions", "Subscriptions"),
+        CachedCategory("health", "Health"),
+        CachedCategory("personal_care", "Personal Care"),
+        CachedCategory("entertainment", "Entertainment"),
+        CachedCategory("education", "Education"),
+        CachedCategory("rent_hostel", "Rent & Hostel"),
+        CachedCategory("emi_loans", "EMI & Loans"),
+        CachedCategory("investments", "Investments"),
+        CachedCategory("gifts_donations", "Gifts & Donations"),
+        CachedCategory("people", "People"),
+        CachedCategory("cash", "Cash"),
+        CachedCategory("card_bill", "Card bill"),
+        CachedCategory("fees_charges", "Fees & Charges"),
+        CachedCategory("other", "Other"),
+    )
 
     /** Guard before on-device parsing (mirrors server size caps). */
     fun sendable(sender: String, body: String): Boolean =

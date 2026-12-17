@@ -287,28 +287,45 @@ test('5G-B: the web app tells the phone when Back is its own, and hears the butt
   assert.equal(heard, 1)
 })
 
-test('UpgradePhase 1 & 1.1: status rows show on-device parser, instant alerts, and pending actions', async () => {
+test('UpgradePhase 1, 1.1 & 2: status rows show notification access, parser, instant alerts, and category cache sync', async () => {
   const rows = Object.fromEntries(
-    statusRows({ ...ON, parserVersion: 'rules-1.0.0', instantNotifyReady: true, pendingActions: 2 }),
+    statusRows({
+      ...ON,
+      parserVersion: 'rules-1.0.0',
+      instantNotifyReady: true,
+      pendingActions: 2,
+      notificationAccess: true,
+      notificationListenerConnected: true,
+    }),
   )
+  assert.equal(rows['Payment notifications'], 'on (connected)')
   assert.equal(rows['On-device parser'], 'rules-1.0.0')
-  assert.equal(rows['Instant alerts'], 'ready (one-tap Paid back)')
+  assert.equal(rows['Instant alerts'], 'ready (Categorise & Paid back)')
   assert.equal(rows['Quick actions waiting'], '2')
+
+  const rebindRows = Object.fromEntries(
+    statusRows({ ...ON, notificationAccess: true, notificationListenerConnected: false }),
+  )
+  assert.equal(rebindRows['Payment notifications'], 'allowed (rebind needed)')
 
   const fake = fakePlugin(ON)
   let cachedCount = 0
+  let catCount = 0
   setPluginForTests({
     ...fake.plugin,
-    syncMerchantCache: async ({ entries }) => {
+    syncMerchantCache: async ({ entries, categories }) => {
       cachedCount = entries.length
-      return { cached: entries.length }
+      catCount = categories?.length ?? 0
+      return { cached: entries.length, categories: catCount }
     },
   })
   await syncMerchantCacheFromSnapshot({
     transactions: [
       { id: 1, display_name: 'Test Cafe', category: 'food_drinks', category_name: 'Food & Drinks' },
     ],
-    people: [{ key: 'p_1', name: 'Rahul V', identifiers: [{ txn_id: 2, name: 'rahul@okaxis' }] }],
+    people: [{ key: 'p_1', name: 'Test Friend', identifiers: [{ txn_id: 2, name: 'friend@okaxis' }] }],
+    categories: [{ slug: 'food_drinks', name: 'Food & Drinks' }],
   } as never)
   assert.equal(cachedCount, 2)
+  assert.equal(catCount, 1)
 })

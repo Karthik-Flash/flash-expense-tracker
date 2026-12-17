@@ -17,6 +17,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import app.flashexpense.android.parser.NotificationParser
 import app.flashexpense.android.parser.ParseOutcome
 import app.flashexpense.android.parser.ParserEngine
 import java.io.IOException
@@ -37,6 +38,8 @@ object Sync {
     private val lock = Any()
     @Volatile
     private var cachedEngine: ParserEngine? = null
+    @Volatile
+    private var cachedNotifParser: NotificationParser? = null
 
     enum class Result { DONE, RETRY }
 
@@ -47,6 +50,15 @@ object Sync {
             val sendersJson = context.assets.open("rules/bank_senders.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
             val templatesJson = context.assets.open("rules/templates_v1.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
             return ParserEngine.fromJson(sendersJson, templatesJson).also { cachedEngine = it }
+        }
+    }
+
+    fun notifParser(context: Context): NotificationParser {
+        cachedNotifParser?.let { return it }
+        synchronized(lock) {
+            cachedNotifParser?.let { return it }
+            val json = context.assets.open("rules/notif_rules_v1.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            return NotificationParser.fromJson(json).also { cachedNotifParser = it }
         }
     }
 

@@ -13,6 +13,7 @@ from app.pipeline.dedupe import (
     epoch_ms,
     event_key,
     is_candidate,
+    merge_counterparty,
     payees_compatible,
     transaction_key,
 )
@@ -165,3 +166,20 @@ def test_payees_compatible_for_cross_source_matching() -> None:
     assert payees_compatible("TEST CAFE", None)
     assert payees_compatible("SWIGGY", "swiggy.food@okicici")
     assert not payees_compatible("TEST CAFE", "METRO PHARMACY")
+    assert not payees_compatible("swiggy.food@okicici", "ZOMATO")
+    # Real-world HDFC masked VPA <-> GPay human name compatibility (D-164)
+    assert payees_compatible("*0008@ybl", "TEST PERSON ALPHA")
+    assert payees_compatible("TEST PERSON ALPHA", "*0008@ybl")
+    assert not payees_compatible("alice@okaxis", "bob@okicici")
+
+
+def test_merge_counterparty_keeps_human_name_and_vpa_metadata() -> None:
+    from app.engine.merchant import normalise_merchant
+
+    combined1 = merge_counterparty("TEST PERSON ALPHA", "*0008@ybl", incoming_is_sms=True)
+    combined2 = merge_counterparty("*0008@ybl", "TEST PERSON ALPHA", incoming_is_sms=False)
+    assert combined1 == "TEST PERSON ALPHA *0008@ybl"
+    assert combined2 == "TEST PERSON ALPHA *0008@ybl"
+    m = normalise_merchant(combined1, "upi")
+    assert m.display_name == "Test Person Alpha"
+    assert m.merchant_key == "vpa:*0008@ybl"

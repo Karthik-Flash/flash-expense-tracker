@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { groupIndian, percentOf, rupees } from './money.ts'
+import { groupIndian, parsePaise, percentOf, rupees } from './money.ts'
 
 test('Indian grouping', () => {
   const cases: [number, string][] = [
@@ -45,4 +45,15 @@ test('money in and percentages', () => {
   assert.equal(percentOf(4, 1000), '<1%')
   assert.equal(percentOf(0, 1000), '0%')
   assert.equal(percentOf(5, 0), '')
+})
+
+test('parsePaise converts decimal rupees to exact integer paise', () => {
+  assert.equal(parsePaise('50'), 5000)
+  assert.equal(parsePaise('₹1,234.50'), 123450)
+  assert.equal(parsePaise('19.99'), 1999)
+  assert.equal(parsePaise('0.05'), 5)
+  assert.equal(parsePaise('0'), null)
+  assert.equal(parsePaise('-50'), null)
+  assert.equal(parsePaise('12.345'), null)
+  assert.equal(parsePaise('abc'), null)
 })

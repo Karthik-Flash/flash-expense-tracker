@@ -51,6 +51,10 @@ export interface SmsStatus {
   pendingActions?: number
   /** UpgradePhase 1: total structured events recorded in permanent uploaded_events ledger. */
   uploadedCount?: number
+  /** UpgradePhase 2: true when Android Notification Access is granted for FlashNotificationListener. */
+  notificationAccess?: boolean
+  /** UpgradePhase 2: true when FlashNotificationListener is actively bound by Android. */
+  notificationListenerConnected?: boolean
 }
 
 export const NOT_NATIVE: SmsStatus = {
@@ -147,9 +151,19 @@ export function statusRows(s: SmsStatus): [string, string][] {
     ['Last problem', errorText(s.lastError) || 'none'],
     ['This phone', phoneText(s)],
   ]
+  if (s.notificationAccess !== undefined) {
+    rows.push([
+      'Payment notifications',
+      s.notificationAccess
+        ? s.notificationListenerConnected
+          ? 'on (connected)'
+          : 'allowed (rebind needed)'
+        : 'off',
+    ])
+  }
   if (s.parserVersion) rows.push(['On-device parser', s.parserVersion])
   if (s.instantNotifyReady !== undefined) {
-    rows.push(['Instant alerts', s.instantNotifyReady ? 'ready (one-tap Paid back)' : 'off'])
+    rows.push(['Instant alerts', s.instantNotifyReady ? 'ready (Categorise & Paid back)' : 'off'])
   }
   if (s.pendingActions) rows.push(['Quick actions waiting', String(s.pendingActions)])
   if (s.historyFromMs) rows.push(['Reading since', istTime(s.historyFromMs)])

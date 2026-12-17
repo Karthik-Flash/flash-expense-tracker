@@ -1,17 +1,19 @@
 # What Flash stores
 
-Plain words for everyone who uses Flash (5C, D-132; updated UpgradePhase 1, D-159). The app
-shows the same under Insights > Profile, "What Flash stores", and on the sign-in screen. This
-is the basis for the Play Store privacy policy.
+Plain words for everyone who uses Flash (5C, D-132; updated UpgradePhase 1 & 2, D-159, D-164).
+The app shows the same under Insights > Profile, "What Flash stores", and on the sign-in screen.
+This is the basis for the Play Store privacy policy.
 
-- **Bank SMS parsing runs 100% on your phone.** Raw SMS text never leaves your device and is
-  never stored on our servers. Never one-time passwords (OTPs), never promotions, never
-  anyone's personal messages.
-- **Only extracted payment details are synced.** For each parsed bank transaction, the Android
-  app uploads only structured fields: amount, timestamp, direction, bank code, account last 4
-  digits, channel, payee text, canonical payment reference, and a one-way event hash.
-- **Your answers.** Names, categories, labels, one-tap "Paid back" / "Not paid back" replies,
-  and who sent you money.
+- **Payment notification and bank SMS parsing run 100% on your phone.** Raw notification text
+  and raw SMS text never leave your device and are never stored on our servers. Never one-time
+  passwords (OTPs), never collect/payment requests, never promotions, never personal chats.
+- **Only extracted payment details are synced.** For each parsed payment notification, bank SMS,
+  or manual entry, the Android app uploads only structured fields: amount, timestamp, direction,
+  bank/UPI app code, account last 4 digits, channel, payee text, canonical payment reference,
+  and a one-way event hash.
+- **Your answers.** Names, your own bank accounts/cards (last 4 digits only), categories,
+  labels, one-tap "Categorise" / "Paid back" / "Not paid back" / "Ignore" replies, and who sent
+  you money.
 - **Your email**, to sign in. Your password is kept by the sign-in service (Supabase Auth),
   not by Flash.
 - **Where.** On servers in Singapore (Supabase), and only you can see your data. The person

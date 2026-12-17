@@ -26,8 +26,17 @@ import java.util.UUID
  *   synced from the web snapshot for instant offline notifications.
  * - `events`: last 100 diagnostic status entries (codes & counts only).
  */
-class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", null, 4) {
+class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", null, 6) {
     data class Event(val atMs: Long, val type: String, val detail: String)
+    data class RecentAlert(
+        val notifId: Int,
+        val direction: String,
+        val amountPaise: Long,
+        val source: String,
+        val eventHash: String,
+        val counterpartyRaw: String?,
+        val atMs: Long,
+    )
 
     override fun onCreate(db: SQLiteDatabase) {
         createV3(db)
@@ -58,6 +67,8 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
                 "received_ms INTEGER NOT NULL, " +
                 "hints TEXT NOT NULL DEFAULT '', " +
                 "quick_action TEXT, " +
+                "quick_category TEXT, " +
+                "quick_scope TEXT, " +
                 "notify INTEGER NOT NULL DEFAULT 0)",
         )
         db.execSQL(
@@ -81,6 +92,8 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
                 "op_id TEXT PRIMARY KEY, " +
                 "client_event_hash TEXT NOT NULL, " +
                 "action TEXT NOT NULL, " +
+                "category TEXT, " +
+                "scope TEXT, " +
                 "created_ms INTEGER NOT NULL)",
         )
         db.execSQL(
@@ -97,6 +110,31 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
                 "type TEXT NOT NULL, " +
                 "detail TEXT NOT NULL)",
         )
+        createV5Extras(db)
+    }
+
+    private fun createV5Extras(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS seen_notif_keys (" +
+                "fingerprint TEXT PRIMARY KEY, " +
+                "at_ms INTEGER NOT NULL)",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS recent_alerts (" +
+                "notif_id INTEGER PRIMARY KEY, " +
+                "direction TEXT NOT NULL, " +
+                "amount_paise INTEGER NOT NULL, " +
+                "source TEXT NOT NULL, " +
+                "event_hash TEXT NOT NULL, " +
+                "counterparty_raw TEXT, " +
+                "at_ms INTEGER NOT NULL)",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS category_cache (" +
+                "slug TEXT PRIMARY KEY, " +
+                "name TEXT NOT NULL, " +
+                "sort_order INTEGER NOT NULL DEFAULT 0)",
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -106,8 +144,19 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
             db.execSQL("DROP TABLE IF EXISTS awaiting")
             db.execSQL("DROP TABLE IF EXISTS seen")
             createV3(db)
-        } else if (oldVersion < 4) {
-            db.execSQL("CREATE TABLE IF NOT EXISTS seen_inbox_ids (msg_id TEXT PRIMARY KEY)")
+        } else {
+            if (oldVersion < 4) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS seen_inbox_ids (msg_id TEXT PRIMARY KEY)")
+            }
+            if (oldVersion < 5) {
+                createV5Extras(db)
+            }
+            if (oldVersion < 6) {
+                runCatching { db.execSQL("ALTER TABLE ready_events ADD COLUMN quick_category TEXT") }
+                runCatching { db.execSQL("ALTER TABLE ready_events ADD COLUMN quick_scope TEXT") }
+                runCatching { db.execSQL("ALTER TABLE pending_actions ADD COLUMN category TEXT") }
+                runCatching { db.execSQL("ALTER TABLE pending_actions ADD COLUMN scope TEXT") }
+            }
         }
     }
 
@@ -186,6 +235,146 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
         }
     }
 
+    /**
+     * Deduplicate Samsung/OEM notification re-posts locally (zero raw text stored), assign a
+     * deterministic notification `client_event_hash`, and enqueue the structured event if new.
+     */
+    fun enqueueParsedNotification(
+        packageName: String,
+        sbnKey: String,
+        combinedText: String,
+        parsed: ParsedEvent,
+        postTimeMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+    ): QueuedEvent? {
+        if (!parsed.isMoney) return null
+        val textHash = MoneyAndTime.bodyHash(combinedText)
+        val fp = EventDedup.notifFingerprint(packageName, sbnKey, postTimeMs, textHash)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val seenFp = db.rawQuery("SELECT 1 FROM seen_notif_keys WHERE fingerprint = ?", arrayOf(fp))
+                .use { it.moveToFirst() }
+            if (seenFp) {
+                db.setTransactionSuccessful()
+                return null
+            }
+            db.insertWithOnConflict(
+                "seen_notif_keys",
+                null,
+                ContentValues().apply {
+                    put("fingerprint", fp)
+                    put("at_ms", postTimeMs)
+                },
+                SQLiteDatabase.CONFLICT_IGNORE,
+            )
+            db.delete("seen_notif_keys", "at_ms < ?", arrayOf((nowMs - RECENT_MS).toString()))
+
+            // Count distinct occurrences of identical ref-less notification text within ±10 min
+            // (preserving two genuine ₹50 GPay notifications while collapsing re-posts above).
+            val existingCount = db.rawQuery(
+                "SELECT COUNT(*) FROM recent_sms WHERE sender_core = ? AND body_hash = ? AND origin = 'notif' AND event_ms BETWEEN ? AND ?",
+                arrayOf(parsed.bank, textHash, (postTimeMs - Wire.MATCH_MS).toString(), (postTimeMs + Wire.MATCH_MS).toString()),
+            ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
+            db.insert(
+                "recent_sms",
+                null,
+                ContentValues().apply {
+                    put("sender_core", parsed.bank)
+                    put("body_hash", textHash)
+                    put("origin", "notif")
+                    put("event_ms", postTimeMs)
+                    put("occ_index", existingCount)
+                },
+            )
+            val eventHash = EventDedup.notifEventHash(
+                appCode = parsed.bank,
+                direction = parsed.direction ?: "debit",
+                amountPaise = parsed.amountPaise ?: 0L,
+                normTextHash = textHash,
+                postTimeMs = postTimeMs,
+                occIndex = existingCount,
+            )
+            val alreadyUploaded = db.rawQuery("SELECT 1 FROM uploaded_events WHERE event_hash = ?", arrayOf(eventHash))
+                .use { it.moveToFirst() }
+            if (alreadyUploaded) {
+                db.setTransactionSuccessful()
+                return null
+            }
+            val queued = QueuedEvent.fromParsed(
+                eventHash = eventHash,
+                parsed = parsed,
+                receivedMs = postTimeMs,
+                origin = "live",
+                source = "notification",
+                notify = true,
+            )
+            val inserted = db.insertWithOnConflict("ready_events", null, toValues(queued), SQLiteDatabase.CONFLICT_IGNORE) != -1L
+            db.setTransactionSuccessful()
+            return if (inserted) queued else null
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Find an opposite-source local alert for the same (direction, amount) within ±2 minutes. */
+    fun findCrossSourceAlert(
+        direction: String,
+        amountPaise: Long,
+        source: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): RecentAlert? {
+        val lo = nowMs - CROSS_ALERT_WINDOW_MS
+        return readableDatabase.rawQuery(
+            "SELECT notif_id, direction, amount_paise, source, event_hash, counterparty_raw, at_ms " +
+                "FROM recent_alerts WHERE direction = ? AND amount_paise = ? AND source != ? AND at_ms >= ? " +
+                "ORDER BY at_ms DESC LIMIT 1",
+            arrayOf(direction, amountPaise.toString(), source, lo.toString()),
+        ).use { c ->
+            if (c.moveToFirst()) {
+                RecentAlert(
+                    notifId = c.getInt(0),
+                    direction = c.getString(1),
+                    amountPaise = c.getLong(2),
+                    source = c.getString(3),
+                    eventHash = c.getString(4),
+                    counterpartyRaw = c.getString(5),
+                    atMs = c.getLong(6),
+                )
+            } else {
+                null
+            }
+        }
+    }
+
+    fun recordAlert(
+        notifId: Int,
+        direction: String,
+        amountPaise: Long,
+        source: String,
+        eventHash: String,
+        counterpartyRaw: String?,
+        atMs: Long = System.currentTimeMillis(),
+    ) {
+        val db = writableDatabase
+        db.insertWithOnConflict(
+            "recent_alerts",
+            null,
+            ContentValues().apply {
+                put("notif_id", notifId)
+                put("direction", direction)
+                put("amount_paise", amountPaise)
+                put("source", source)
+                put("event_hash", eventHash)
+                put("counterparty_raw", counterpartyRaw)
+                put("at_ms", atMs)
+            },
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+        db.delete("recent_alerts", "at_ms < ?", arrayOf((atMs - 24 * 60 * 60_000L).toString()))
+    }
+
     /** Direct insert for already-constructed structured events (tests / future notification listener). */
     fun addReadyEvents(rows: List<QueuedEvent>): Int {
         if (rows.isEmpty()) return 0
@@ -212,7 +401,8 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
         readableDatabase.rawQuery(
             "SELECT client_event_hash, source, origin, bank, template_id, parser_version, type, direction, " +
                 "amount_paise, currency, account_last4, channel, counterparty_raw, reference, utr_norm, " +
-                "balance_paise, txn_time_utc, time_inferred, received_at_utc, received_ms, hints, quick_action, notify " +
+                "balance_paise, txn_time_utc, time_inferred, received_at_utc, received_ms, hints, " +
+                "quick_action, quick_category, quick_scope, notify " +
                 "FROM ready_events ORDER BY received_ms, client_event_hash LIMIT $limit",
             null,
         ).use { c ->
@@ -243,7 +433,9 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
                         receivedMs = c.getLong(19),
                         hints = if (hintsRaw.isEmpty()) emptyList() else hintsRaw.split(","),
                         quickAction = c.getString(21),
-                        notify = c.getInt(22) == 1,
+                        quickCategory = c.getString(22),
+                        quickScope = c.getString(23),
+                        notify = c.getInt(24) == 1,
                     ),
                 )
             }
@@ -280,13 +472,23 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
      *   POST /api/v1/ingest/transactions applies it atomically on upload.
      * - Otherwise enqueue into `pending_actions` for POST /api/v1/ingest/actions.
      */
-    fun recordQuickAction(clientEventHash: String, action: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+    fun recordQuickAction(
+        clientEventHash: String,
+        action: String,
+        nowMs: Long = System.currentTimeMillis(),
+        category: String? = null,
+        scope: String? = null,
+    ): Boolean {
         val db = writableDatabase
         db.beginTransaction()
         try {
             val updated = db.update(
                 "ready_events",
-                ContentValues().apply { put("quick_action", action) },
+                ContentValues().apply {
+                    put("quick_action", action)
+                    put("quick_category", category)
+                    put("quick_scope", scope)
+                },
                 "client_event_hash = ?",
                 arrayOf(clientEventHash),
             )
@@ -298,6 +500,8 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
                         put("op_id", UUID.randomUUID().toString())
                         put("client_event_hash", clientEventHash)
                         put("action", action)
+                        put("category", category)
+                        put("scope", scope)
                         put("created_ms", nowMs)
                     },
                     SQLiteDatabase.CONFLICT_REPLACE,
@@ -312,12 +516,21 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
 
     fun pendingActions(limit: Int = 50): List<QueuedAction> =
         readableDatabase.rawQuery(
-            "SELECT op_id, client_event_hash, action, created_ms FROM pending_actions ORDER BY created_ms LIMIT $limit",
+            "SELECT op_id, client_event_hash, action, created_ms, category, scope FROM pending_actions ORDER BY created_ms LIMIT $limit",
             null,
         ).use { c ->
             val out = ArrayList<QueuedAction>()
             while (c.moveToNext()) {
-                out.add(QueuedAction(c.getString(0), c.getString(1), c.getString(2), c.getLong(3)))
+                out.add(
+                    QueuedAction(
+                        opId = c.getString(0),
+                        clientEventHash = c.getString(1),
+                        action = c.getString(2),
+                        createdMs = c.getLong(3),
+                        category = c.getString(4),
+                        scope = c.getString(5),
+                    ),
+                )
             }
             out
         }
@@ -349,6 +562,82 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
             db.endTransaction()
         }
     }
+
+    fun upsertMerchantCategory(
+        counterpartyRaw: String?,
+        displayName: String?,
+        categorySlug: String,
+        categoryName: String,
+    ) {
+        val raw = counterpartyRaw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return
+        val name = displayName?.takeIf { it.isNotBlank() } ?: raw
+        val keys = LinkedHashSet<String>()
+        keys.add(raw)
+        val vpa = Regex("[\\w.*-]+@[a-z0-9.-]+").find(raw)?.value
+        if (vpa != null) {
+            keys.add(vpa)
+            keys.add("vpa:$vpa")
+        }
+        val cleaned = raw.replace(Regex("[^a-z0-9]+"), " ").trim()
+        if (cleaned.isNotEmpty()) {
+            keys.add(cleaned)
+            keys.add("name:$cleaned")
+        }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (k in keys) {
+                db.insertWithOnConflict(
+                    "merchant_cache",
+                    null,
+                    ContentValues().apply {
+                        put("lookup_key", k)
+                        put("display_name", name)
+                        put("category_slug", categorySlug)
+                        put("category_name", categoryName)
+                    },
+                    SQLiteDatabase.CONFLICT_REPLACE,
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun replaceCategoryCache(items: List<CachedCategory>) {
+        if (items.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL("DELETE FROM category_cache")
+            items.forEachIndexed { idx, cat ->
+                db.insertWithOnConflict(
+                    "category_cache",
+                    null,
+                    ContentValues().apply {
+                        put("slug", cat.slug)
+                        put("name", cat.name)
+                        put("sort_order", idx)
+                    },
+                    SQLiteDatabase.CONFLICT_REPLACE,
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun categories(): List<CachedCategory> =
+        readableDatabase.rawQuery(
+            "SELECT slug, name FROM category_cache ORDER BY sort_order, name",
+            null,
+        ).use { c ->
+            val out = ArrayList<CachedCategory>()
+            while (c.moveToNext()) out.add(CachedCategory(c.getString(0), c.getString(1)))
+            if (out.isEmpty()) Wire.DEFAULT_CATEGORIES else out
+        }
 
     fun lookupMerchant(counterpartyRaw: String?): CachedMerchant? {
         val raw = counterpartyRaw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
@@ -402,9 +691,12 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
             execSQL("DELETE FROM ready_events")
             execSQL("DELETE FROM uploaded_events")
             execSQL("DELETE FROM seen_inbox_ids")
+            execSQL("DELETE FROM seen_notif_keys")
+            execSQL("DELETE FROM recent_alerts")
             execSQL("DELETE FROM recent_sms")
             execSQL("DELETE FROM pending_actions")
             execSQL("DELETE FROM merchant_cache")
+            execSQL("DELETE FROM category_cache")
             execSQL("DELETE FROM events")
         }
     }
@@ -432,11 +724,14 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
         put("received_ms", e.receivedMs)
         put("hints", e.hints.joinToString(","))
         put("quick_action", e.quickAction)
+        put("quick_category", e.quickCategory)
+        put("quick_scope", e.quickScope)
         put("notify", if (e.notify) 1 else 0)
     }
 
     private companion object {
         const val RECENT_MS = 30L * 24 * 60 * 60_000L
+        const val CROSS_ALERT_WINDOW_MS = 2 * 60_000L
         const val EVENTS = 100
     }
 }

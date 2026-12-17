@@ -61,6 +61,15 @@ class WireTest {
         val parsed = MiniJson.parse(json) as Map<*, *>
         assertEquals("b".repeat(64), parsed["client_event_hash"])
         assertEquals("payback_yes", parsed["action"])
+
+        val catJson = Wire.actionJson(
+            QueuedAction("op-2", "c".repeat(64), "set_category", 2000L, category = "food_drinks", scope = "merchant"),
+        )
+        val catParsed = MiniJson.parse(catJson) as Map<*, *>
+        assertEquals("set_category", catParsed["action"])
+        assertEquals("food_drinks", catParsed["category"])
+        assertEquals("merchant", catParsed["scope"])
+        assertTrue(Wire.DEFAULT_CATEGORIES.any { it.slug == "food_drinks" })
     }
 
     @Test

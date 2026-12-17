@@ -33,6 +33,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         const val EXTRA_NOTIF_ID = "flash_notif_id"
         const val PAYBACK_YES = "payback_yes"
         const val PAYBACK_NO = "payback_no"
-        val VALID_ACTIONS = setOf(PAYBACK_YES, PAYBACK_NO)
+        const val IGNORE = "ignore"
+        val VALID_ACTIONS = setOf(PAYBACK_YES, PAYBACK_NO, IGNORE)
     }
 }

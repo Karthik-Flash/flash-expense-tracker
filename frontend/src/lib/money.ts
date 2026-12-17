@@ -26,6 +26,15 @@ export function rupees(paise: number, exact = false, credit = false): string {
   return `${sign}₹${groupIndian(Math.floor(abs / 100))}${rest ? `.${String(rest).padStart(2, '0')}` : ''}`
 }
 
+/** Parse a decimal rupee input ("50", "1,234.50") to exact integer paise (never floats). */
+export function parsePaise(raw: string): number | null {
+  const cleaned = raw.trim().replace(/[₹,\s]/g, '')
+  if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) return null
+  const [whole, dec = ''] = cleaned.split('.')
+  const paise = Number(whole) * 100 + Number(dec.padEnd(2, '0'))
+  return Number.isSafeInteger(paise) && paise > 0 ? paise : null
+}
+
 /** Share of a whole as "37%", "<1%" for a small part, "" when there is no whole. */
 export function percentOf(part: number, whole: number): string {
   if (whole <= 0) return ''

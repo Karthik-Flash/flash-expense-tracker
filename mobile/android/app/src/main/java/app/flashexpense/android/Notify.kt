@@ -69,15 +69,28 @@ object Notify {
         return 100_000_000 + (h % 800_000_000) * 2
     }
 
-    /** Post an instant local notification directly from an on-device parsed SMS (<20 ms). */
+    /**
+     * Post an instant local notification directly from an on-device parsed SMS or push alert (<20 ms).
+     * When the opposite source (SMS <-> notification) already alerted for the exact same
+     * (direction, amount_paise) within ±2 min, updates that notification in-place with the cleaner
+     * human payee name instead of firing a redundant second popup.
+     */
     fun postInstant(context: Context, queue: SmsQueue, event: QueuedEvent): Boolean {
         if (!allowed(context)) return false
         channel(context)
-        val cached = queue.lookupMerchant(event.counterpartyRaw)
-        val name = instantDisplayName(event.counterpartyRaw, cached)
+        val now = System.currentTimeMillis()
+        val prior = queue.findCrossSourceAlert(event.direction, event.amountPaise, event.source, now)
+        val mergedRawPayee = if (prior != null) {
+            EventDedup.mergeDisplayPayee(prior.counterpartyRaw, event.counterpartyRaw)
+        } else {
+            event.counterpartyRaw
+        }
+        val activeHash = prior?.eventHash ?: event.clientEventHash
+        val cached = queue.lookupMerchant(mergedRawPayee) ?: queue.lookupMerchant(event.counterpartyRaw)
+        val name = instantDisplayName(mergedRawPayee, cached)
         val askPaidBack = shouldAskPaidBack(event)
         val synthetic = NewPayment(
-            deviceMsgId = event.clientEventHash,
+            deviceMsgId = activeHash,
             id = 0L,
             direction = event.direction,
             amountPaise = event.amountPaise,
@@ -87,9 +100,9 @@ object Notify {
             paidBackQuestion = askPaidBack,
             category = cached?.categorySlug,
             timeUtc = event.txnTimeUtc,
-            clientEventHash = event.clientEventHash,
+            clientEventHash = activeHash,
         )
-        val notifId = instantNotificationId(event.clientEventHash)
+        val notifId = prior?.notifId ?: instantNotificationId(activeHash)
         val text = Wire.notificationText(synthetic)
         val launchIntent = Intent(context, MainActivity::class.java)
             .setAction("app.flashexpense.android.INSTANT_$notifId")
@@ -119,22 +132,43 @@ object Notify {
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(public)
+            .apply { if (prior != null) setOnlyAlertOnce(true) }
 
         if (askPaidBack) {
             builder.addAction(
                 0,
                 "Paid back",
-                quickActionIntent(context, event.clientEventHash, NotificationActionReceiver.PAYBACK_YES, notifId, 1),
+                quickActionIntent(context, activeHash, NotificationActionReceiver.PAYBACK_YES, notifId, 1),
             )
             builder.addAction(
                 0,
                 "Not paid back",
-                quickActionIntent(context, event.clientEventHash, NotificationActionReceiver.PAYBACK_NO, notifId, 2),
+                quickActionIntent(context, activeHash, NotificationActionReceiver.PAYBACK_NO, notifId, 2),
+            )
+        } else if (event.direction == "debit") {
+            builder.addAction(
+                0,
+                "Categorise",
+                quickCategoriseIntent(
+                    context = context,
+                    eventHash = activeHash,
+                    notifId = notifId,
+                    amountPaise = event.amountPaise,
+                    payeeName = name,
+                    counterpartyRaw = mergedRawPayee,
+                    currentCategory = cached?.categorySlug,
+                ),
+            )
+            builder.addAction(
+                0,
+                "Ignore",
+                quickActionIntent(context, activeHash, NotificationActionReceiver.IGNORE, notifId, 2),
             )
         }
 
         return try {
             NotificationManagerCompat.from(context).notify(notifId, builder.build())
+            queue.recordAlert(notifId, event.direction, event.amountPaise, event.source, activeHash, mergedRawPayee, now)
             true
         } catch (_: SecurityException) {
             false
@@ -163,6 +197,13 @@ object Notify {
                 if (p.paidBackQuestion && !hash.isNullOrBlank()) {
                     n.addAction(0, "Paid back", quickActionIntent(context, hash, NotificationActionReceiver.PAYBACK_YES, notifId, 1))
                     n.addAction(0, "Not paid back", quickActionIntent(context, hash, NotificationActionReceiver.PAYBACK_NO, notifId, 2))
+                } else if (p.direction == "debit" && !hash.isNullOrBlank()) {
+                    n.addAction(
+                        0,
+                        "Categorise",
+                        quickCategoriseIntent(context, hash, notifId, p.amountPaise, p.name, p.name, p.category),
+                    )
+                    n.addAction(0, "Ignore", quickActionIntent(context, hash, NotificationActionReceiver.IGNORE, notifId, 2))
                 } else {
                     n.addAction(0, "Change category", open(context, p, "category"))
                 }
@@ -184,6 +225,32 @@ object Notify {
         } catch (_: SecurityException) {
             0
         }
+    }
+
+    private fun quickCategoriseIntent(
+        context: Context,
+        eventHash: String,
+        notifId: Int,
+        amountPaise: Long,
+        payeeName: String?,
+        counterpartyRaw: String?,
+        currentCategory: String?,
+    ): PendingIntent {
+        val intent = Intent(context, QuickCategoriseActivity::class.java)
+            .setAction("app.flashexpense.android.QUICK_CAT_$notifId")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(QuickCategoriseActivity.EXTRA_EVENT_HASH, eventHash)
+            .putExtra(QuickCategoriseActivity.EXTRA_NOTIF_ID, notifId)
+            .putExtra(QuickCategoriseActivity.EXTRA_AMOUNT_PAISE, amountPaise)
+            .putExtra(QuickCategoriseActivity.EXTRA_PAYEE_NAME, payeeName)
+            .putExtra(QuickCategoriseActivity.EXTRA_COUNTERPARTY_RAW, counterpartyRaw)
+            .putExtra(QuickCategoriseActivity.EXTRA_CURRENT_CATEGORY, currentCategory)
+        return PendingIntent.getActivity(
+            context,
+            notifId + 1,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     private fun quickActionIntent(

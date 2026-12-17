@@ -5,9 +5,9 @@ import { useAuth } from '../auth.ts'
 import { enqueue, useOutbox } from '../data/outbox.ts'
 import { useSnapshot } from '../data/store.ts'
 import { dayLabel } from '../lib/dates.ts'
-import { allowNotifications, allowSms, connectPhone, diagnostics, loadSms, openAppInfo, openSleepingApps, startReading, syncNow, useSms } from '../native/sms.ts'
+import { allowNotifications, allowSms, connectPhone, diagnostics, loadSms, openAppInfo, openNotificationAccess, openSleepingApps, requestListenerRebind, startReading, syncNow, useSms } from '../native/sms.ts'
 import { errorText, eventText, firstRun, needsBatteryHint, PERIODS, smsStep, statusRows, type CheckKey, type Period, type SmsStatus } from '../native/smsState.ts'
-import { useApp } from '../state.tsx'
+import { useApp, useNav } from '../state.tsx'
 import { Button, Sheet } from '../ui.tsx'
 import { Pending } from './Transactions.tsx'
 
@@ -69,11 +69,16 @@ export function FirstRun({ open }: { open: () => void }) {
   )
 }
 
-/** Bank SMS on this phone (`?sms`, 5A): permission, connect, the history period, status. In a
- *  browser: the phones that upload, and Revoke. Only bank SMS ever leave the phone. */
+/** Auto-Capture (`?sms`, UpgradePhase 2): unified Play-Store-ready setup covering:
+ *  1. Payment Notifications (NotificationListenerService) — Play-safe default catching GPay,
+ *     PhonePe, Paytm, BHIM, Amazon Pay, CRED, and banks like SBI that skip SMS.
+ *  2. Bank SMS Auto-Capture — optional high-detail capture with UTR & historical backfill.
+ *  3. Manual Entry — works offline with zero permissions.
+ *  Plus a live Capture Health card and Samsung One UI background guidance. */
 export function BankSmsSheet({ onClose }: { onClose: () => void }) {
   const sms = useSms()
   const { api } = useApp()
+  const { replace } = useNav()
   const [load] = useSnapshot()
   const snapshot = load.status === 'ready' ? load.data : null
   const newest = snapshot?.sms?.newest_utc ?? null
@@ -110,91 +115,165 @@ export function BankSmsSheet({ onClose }: { onClose: () => void }) {
     if (s.permission === 'granted' && !s.connected && !s.revoked) await connectPhone(api, API_URL, user)
   })
   return (
-    <Sheet title="Bank SMS" onClose={onClose}>
-      <div className="space-y-3 px-4 py-4 text-sm">
+    <Sheet title="Auto-Capture" onClose={onClose}>
+      <div className="space-y-4 px-4 py-4 text-sm">
         <p className="text-muted">
-          Flash parses only your banks' SMS locally on this phone — raw SMS text never leaves your device. Only the extracted payment details are synced to your account.
+          Flash parses payment notifications and bank SMS 100% on this phone — raw message text never leaves your device. Only extracted payment details are synced to your account.
         </p>
-        {step === 'browser' && <p>Bank SMS are read by the Flash app for Android. Here you can see your phones and revoke one.</p>}
-        {step === 'permission' && (
-          <>
-            <p>Flash needs to read SMS, and to hear new ones, to find your bank messages.</p>
-            <Button kind="primary" disabled={busy} onClick={() => void allow()}>Allow SMS access</Button>
-          </>
-        )}
-        {step === 'blocked' && (
-          <>
-            <p className="font-medium">Android did not allow SMS access</p>
-            <p className="text-muted">An app installed outside the Play Store needs one extra step:</p>
-            <ol className="list-decimal space-y-1 pl-5">
-              <li>Open App info (the button below).</li>
-              <li>Tap ⋮ at the top right, then Allow restricted settings. If there is no ⋮, go on.</li>
-              <li>Tap Permissions, then SMS, then Allow.</li>
-              <li>Come back here.</li>
-            </ol>
-            <div className="flex flex-wrap gap-2">
-              <Button kind="primary" onClick={() => void openAppInfo()}>Open App info</Button>
-              <Button disabled={busy} onClick={() => void allow()}>Check again</Button>
+
+        {sms.available && (
+          <section className="space-y-2 rounded-lg border border-line bg-surface p-3" aria-label="Capture health">
+            <h3 className="text-xs font-medium text-muted">Capture health</h3>
+            <dl className="grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs tabular-nums">
+              <dt className="text-muted">Payment notifications</dt>
+              <dd>{sms.notificationAccess ? (sms.notificationListenerConnected ? 'Connected' : 'Allowed · tap Rebind') : 'Off'}</dd>
+              <dt className="text-muted">Bank SMS</dt>
+              <dd>{step === 'on' ? 'Active' : sms.permission === 'granted' ? 'Allowed' : 'Off'}</dd>
+              <dt className="text-muted">Battery</dt>
+              <dd>{sms.batteryUnrestricted ? 'Unrestricted' : 'Optimised (may delay sync)'}</dd>
+              <dt className="text-muted">Waiting to sync</dt>
+              <dd>{sms.queued + sms.awaiting} payments · {sms.pendingActions ?? 0} actions</dd>
+            </dl>
+            <div className="flex flex-wrap gap-2 pt-1">
+              {sms.notificationAccess && !sms.notificationListenerConnected && (
+                <Button disabled={busy} onClick={() => void act(requestListenerRebind)()}>Rebind listener</Button>
+              )}
+              {sms.connected && !sms.revoked && (
+                <Button disabled={busy} onClick={() => void act(syncNow)()}>Sync now</Button>
+              )}
             </div>
-          </>
+          </section>
         )}
-        {(step === 'connect' || step === 'revoked') && (
-          <>
-            {step === 'revoked' && <p className="font-medium">Phone disconnected</p>}
-            <p>
-              {step === 'revoked'
-                ? 'The server no longer accepts this phone, so uploads stopped. Bank SMS that came meanwhile wait on this phone; Reconnect sends them. Nothing is read twice.'
-                : sms.cursorMs !== undefined
-                  ? 'Connect this phone again. It carries on from where it was; nothing is read twice.'
-                  : 'Connect this phone to your account. This needs a connection.'}
+
+        {sms.available && (
+          <section className="space-y-2 rounded-lg border border-line p-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-medium">1. Payment Notifications</h3>
+              <span className="rounded bg-press px-2 py-0.5 text-xs text-muted">Recommended</span>
+            </div>
+            <p className="text-muted">
+              Catches GPay, PhonePe, Paytm, BHIM, Amazon Pay, CRED, and bank apps (including SBI transactions that skip SMS) in real time, with cleaner human/merchant names.
             </p>
-            <Button kind="primary" disabled={busy} onClick={() => void connect()}>{step === 'revoked' || sms.cursorMs !== undefined ? 'Reconnect' : 'Connect this phone'}</Button>
-          </>
-        )}
-        {step === 'period' && (
-          <fieldset className="space-y-1">
-            <legend className="font-medium">Which messages to read first</legend>
-            {newest && <PeriodChoice value="server" current={period} pick={setPeriod} label={`From your newest message on the server (${dayLabel(newest)})`} />}
-            {PERIODS.map((months) => (
-              <PeriodChoice key={months} value={months} current={period} pick={setPeriod} label={`The last ${months} months`} />
-            ))}
-            <div className="pt-2">
-              <Button kind="primary" disabled={busy} onClick={() => void act(async () => { await startReading(period, newest); await allowNotifications() })()}>Start reading</Button>
-            </div>
-            <p className="text-xs text-muted">Messages the server already has are not counted twice.</p>
-          </fieldset>
-        )}
-        {step === 'on' && (
-          <>
-            <p>
-              On. Bank SMS are parsed on this phone right away with instant notifications, and synced in the background when online; a catch-up check also runs every hour and each time you open Flash.
-              {sms.queued > 0 && ` ${sms.queued} ${sms.queued === 1 ? 'payment' : 'payments'} waiting to sync.`}
-              {(sms.pendingActions ?? 0) > 0 && ` ${sms.pendingActions} quick ${sms.pendingActions === 1 ? 'action' : 'actions'} waiting to sync.`}
-            </p>
-            {sms.lastError && <p className="text-danger">Last problem: {errorText(sms.lastError)}.</p>}
-            <div className="flex flex-wrap gap-2">
-              <Button disabled={busy} onClick={() => void act(syncNow)()}>Sync now</Button>
-              <Button disabled={busy} onClick={() => setRescan(true)}>Scan history again</Button>
-            </div>
-            {rescan && (
-              <div className="rounded-lg border border-line px-3 py-2" role="group" aria-label="Scan history again">
-                <p>Read the last {months} months of bank SMS again? Messages the server already has are not counted twice. Nothing is announced.</p>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {PERIODS.map((m) => (
-                    <Button key={m} kind={m === months ? 'primary' : 'plain'} onClick={() => setMonths(m)}>{m} months</Button>
-                  ))}
-                </div>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  <Button kind="primary" disabled={busy} onClick={() => void act(async () => { await startReading(months, null); setRescan(false) })()}>Scan again</Button>
-                  <Button onClick={() => setRescan(false)}>Cancel</Button>
-                </div>
-              </div>
+            {!sms.connected && (
+              <Button kind="primary" disabled={busy} onClick={() => void connect()}>Connect this phone first</Button>
             )}
-          </>
+            <div className="flex flex-wrap gap-2">
+              <Button kind={sms.notificationAccess ? 'plain' : 'primary'} onClick={() => void openNotificationAccess()}>
+                {sms.notificationAccess ? 'Notification access settings' : 'Enable Notification Access'}
+              </Button>
+              {sms.notificationAccess && (
+                <Button disabled={busy} onClick={() => void act(requestListenerRebind)()}>Rebind</Button>
+              )}
+            </div>
+            <details className="pt-1 text-xs text-muted">
+              <summary className="cursor-pointer">Android 13–15 sideloaded APK? Restricted settings guide</summary>
+              <ol className="mt-1 list-decimal space-y-1 pl-5">
+                <li>Tap <strong>Open App info</strong> below, tap ⋮ (top right), then <strong>Allow restricted settings</strong>.</li>
+                <li>Return here and tap <strong>Enable Notification Access</strong>, then toggle Flash ON.</li>
+              </ol>
+              <div className="mt-2">
+                <Button onClick={() => void openAppInfo()}>Open App info</Button>
+              </div>
+            </details>
+          </section>
         )}
-        {sms.available && sms.notifications && sms.notifications !== 'granted' && step !== 'browser' && step !== 'permission' && step !== 'blocked' && (
+
+        <section className="space-y-3 rounded-lg border border-line p-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-medium">2. Bank SMS Auto-Capture</h3>
+            <span className="text-xs text-muted">Optional · UTR & history</span>
+          </div>
+          {step === 'browser' && <p>Auto-Capture runs in the Flash app for Android. Here you can see your phones and revoke one.</p>}
+          {step === 'permission' && (
+            <>
+              <p className="text-muted">Adds UTR reference matching, card details, and 3–12 month historical inbox import.</p>
+              <Button disabled={busy} onClick={() => void allow()}>Allow SMS access</Button>
+            </>
+          )}
+          {step === 'blocked' && (
+            <>
+              <p className="font-medium">Android did not allow SMS access</p>
+              <p className="text-muted">An app installed outside the Play Store needs one extra step:</p>
+              <ol className="list-decimal space-y-1 pl-5">
+                <li>Open App info (the button below).</li>
+                <li>Tap ⋮ at the top right, then Allow restricted settings. If there is no ⋮, go on.</li>
+                <li>Tap Permissions, then SMS, then Allow.</li>
+                <li>Come back here.</li>
+              </ol>
+              <div className="flex flex-wrap gap-2">
+                <Button kind="primary" onClick={() => void openAppInfo()}>Open App info</Button>
+                <Button disabled={busy} onClick={() => void allow()}>Check again</Button>
+              </div>
+            </>
+          )}
+          {(step === 'connect' || step === 'revoked') && (
+            <>
+              {step === 'revoked' && <p className="font-medium">Phone disconnected</p>}
+              <p>
+                {step === 'revoked'
+                  ? 'The server no longer accepts this phone, so uploads stopped. Bank SMS that came meanwhile wait on this phone; Reconnect sends them. Nothing is read twice.'
+                  : sms.cursorMs !== undefined
+                    ? 'Connect this phone again. It carries on from where it was; nothing is read twice.'
+                    : 'Connect this phone to your account. This needs a connection.'}
+              </p>
+              <Button kind="primary" disabled={busy} onClick={() => void connect()}>{step === 'revoked' || sms.cursorMs !== undefined ? 'Reconnect' : 'Connect this phone'}</Button>
+            </>
+          )}
+          {step === 'period' && (
+            <fieldset className="space-y-1">
+              <legend className="font-medium">Which messages to read first</legend>
+              {newest && <PeriodChoice value="server" current={period} pick={setPeriod} label={`From your newest message on the server (${dayLabel(newest)})`} />}
+              {PERIODS.map((months) => (
+                <PeriodChoice key={months} value={months} current={period} pick={setPeriod} label={`The last ${months} months`} />
+              ))}
+              <div className="pt-2">
+                <Button kind="primary" disabled={busy} onClick={() => void act(async () => { await startReading(period, newest); await allowNotifications() })()}>Start reading</Button>
+              </div>
+              <p className="text-xs text-muted">Messages the server already has are not counted twice.</p>
+            </fieldset>
+          )}
+          {step === 'on' && (
+            <>
+              <p>
+                On. Bank SMS are parsed on this phone right away with instant notifications, and synced in the background when online; a catch-up check also runs every hour and each time you open Flash.
+                {sms.queued > 0 && ` ${sms.queued} ${sms.queued === 1 ? 'payment' : 'payments'} waiting to sync.`}
+                {(sms.pendingActions ?? 0) > 0 && ` ${sms.pendingActions} quick ${sms.pendingActions === 1 ? 'action' : 'actions'} waiting to sync.`}
+              </p>
+              {sms.lastError && <p className="text-danger">Last problem: {errorText(sms.lastError)}.</p>}
+              <div className="flex flex-wrap gap-2">
+                <Button disabled={busy} onClick={() => void act(syncNow)()}>Sync now</Button>
+                <Button disabled={busy} onClick={() => setRescan(true)}>Scan history again</Button>
+              </div>
+              {rescan && (
+                <div className="rounded-lg border border-line px-3 py-2" role="group" aria-label="Scan history again">
+                  <p>Read the last {months} months of bank SMS again? Messages the server already has are not counted twice. Nothing is announced.</p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {PERIODS.map((m) => (
+                      <Button key={m} kind={m === months ? 'primary' : 'plain'} onClick={() => setMonths(m)}>{m} months</Button>
+                    ))}
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <Button kind="primary" disabled={busy} onClick={() => void act(async () => { await startReading(months, null); setRescan(false) })()}>Scan again</Button>
+                    <Button onClick={() => setRescan(false)}>Cancel</Button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+
+        <section className="space-y-2 rounded-lg border border-line p-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-medium">3. Manual Entry</h3>
+            <span className="text-xs text-muted">Zero permissions</span>
+          </div>
+          <p className="text-muted">Log cash spends or any payment in seconds, even completely offline.</p>
+          <Button onClick={() => replace({ sheet: 'add' })}>+ Add payment</Button>
+        </section>
+
+        {sms.available && sms.notifications && sms.notifications !== 'granted' && step !== 'browser' && (
           <div className="rounded-lg border border-line px-3 py-2">
-            <p>Instant alerts for new payments: "Paid ₹1,234 to …" and one-tap "Paid back" / "Not paid back" buttons for incoming transfers — right from your notification shade without opening the app.</p>
+            <p>Instant alerts for new payments: tap "Categorise" on debits or "Paid back" / "Not paid back" on credits right from your notification shade without opening the app.</p>
             <div className="mt-2 flex flex-wrap gap-2">
               <Button onClick={() => void act(allowNotifications)()}>Turn on notifications</Button>
               {sms.notifications === 'denied' && <Button onClick={() => void openAppInfo()}>Open App info</Button>}

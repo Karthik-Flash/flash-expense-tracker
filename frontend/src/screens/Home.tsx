@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react'
 
 import type { Merchant, MonthData, PersonRow, Summary, Txn } from '../api/types.ts'
 import { Wordmark } from '../brand.tsx'
-import { shownName, useOutbox } from '../data/outbox.ts'
+import { pendingManualTxns, shownName, useOutbox } from '../data/outbox.ts'
 import { noteHomeDrawn, usePeople, useSnapshot } from '../data/store.ts'
-import { currentMonth, monthLabel } from '../lib/dates.ts'
+import { currentMonth, dayKey, monthLabel } from '../lib/dates.ts'
 import { percentOf, rupees } from '../lib/money.ts'
 import { HOME } from '../view.ts'
 import { navigate, useApp, useNav } from '../state.tsx'
@@ -26,6 +26,14 @@ export function Home() {
           <Wordmark height={22} />
         </h1>
         <div className="flex min-w-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={() => open({ sheet: 'add' })}
+            aria-label="Add manual payment"
+            className="flex min-h-11 shrink-0 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-sm font-medium text-accent"
+          >
+            + Add
+          </button>
           <button type="button" onClick={() => open({ sheet: 'speed' })} aria-label={`${__VERSION_LINE__}: speed and sync details`} className="min-h-11 min-w-0 text-right text-xs text-muted">
             {__VERSION_LINE__}
           </button>
@@ -43,11 +51,38 @@ export function Home() {
       <Loaded load={load} retry={retry}>
         {(s) => {
           const m = monthData(s, month)
-          return m ? <SummaryView m={m} txns={monthTxns(s, month)} /> : <Empty>Nothing recorded in {monthLabel(month)}.</Empty>
+          return (
+            <>
+              <PendingManualBanner month={month} />
+              {m ? <SummaryView m={m} txns={monthTxns(s, month)} /> : <Empty>Nothing recorded in {monthLabel(month)}.</Empty>}
+            </>
+          )
         }}
       </Loaded>
       {load.status === 'ready' && <Drawn />}
     </>
+  )
+}
+
+/** Optimistic preview of offline manual entries waiting in the outbox for this month. */
+function PendingManualBanner({ month }: { month: string }) {
+  const [load] = useSnapshot()
+  const { ops } = useOutbox()
+  const cats = load.status === 'ready' ? load.data.categories : []
+  const labels = load.status === 'ready' ? load.data.labels : []
+  const pending = pendingManualTxns(ops, cats, labels).filter(({ txn }) => dayKey(txn.time_utc).startsWith(month))
+  if (!pending.length) return null
+  return (
+    <Section title="Saved on phone, syncing">
+      {pending.map(({ txn, op }) => (
+        <div key={op.seq} className="flex min-h-12 items-center justify-between gap-3 px-4 py-2 text-sm">
+          <span className="min-w-0 flex-1 truncate">
+            {txn.display_name || 'Manual payment'} · <span className="text-muted">{txn.category_name}</span>
+          </span>
+          <Money paise={txn.amount_paise} exact credit={txn.direction === 'credit'} />
+        </div>
+      ))}
+    </Section>
   )
 }
 

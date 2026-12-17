@@ -10,7 +10,7 @@
 import { useSyncExternalStore } from 'react'
 
 import { ApiError, type Api, type SendRequest } from '../api/client.ts'
-import type { Category, CreditAnswer, PartyKind, Person, PersonRole, Rule, Sender, SenderAnswer, Settings, Snapshot, Transfer, Txn } from '../api/types.ts'
+import type { Category, CreditAnswer, LabelSummary, PartyKind, Person, PersonRole, Rule, Sender, SenderAnswer, Settings, Snapshot, Transfer, Txn } from '../api/types.ts'
 import { deleteOp, putOp, readOutbox } from './local.ts'
 import { asksSoFar, dataState, onApplied, onReset, refresh } from './store.ts'
 
@@ -789,4 +789,104 @@ export const actions = {
     const name = identifier.name ?? 'Identifier'
     return { kind: `Separate ${name}`, item: p.name ?? 'Person', choice: `Separate ${name}`, method: 'DELETE', path: `/people/${identifier.txn_id}/join`, body: null, targets: { people: [p.key] } }
   },
+  /** UpgradePhase 2: fast offline-safe manual transaction creation, deletion, and own accounts. */
+  createManualTxn(input: {
+    direction: 'debit' | 'credit'
+    amount_paise: number
+    counterparty: string | null
+    txn_time_utc: string
+    category: string | null
+    category_name?: string
+    label_id: number | null
+    channel: 'cash' | 'upi' | 'card' | 'bank_transfer' | 'other'
+  }): NewOp {
+    const label = input.counterparty?.trim() || (input.direction === 'credit' ? 'Manual credit' : 'Cash expense')
+    return {
+      kind: input.direction === 'credit' ? 'Manual credit' : 'Manual expense',
+      item: label,
+      choice: input.category_name ?? 'Saved',
+      slug: input.category ?? undefined,
+      method: 'POST',
+      path: '/transactions',
+      body: {
+        direction: input.direction,
+        amount_paise: input.amount_paise,
+        counterparty: input.counterparty?.trim() || null,
+        txn_time_utc: input.txn_time_utc,
+        category: input.category || null,
+        label_id: input.label_id,
+        channel: input.channel,
+      },
+      targets: {},
+    }
+  },
+  deleteManualTxn(t: Pick<Txn, 'id'>, item: string): NewOp {
+    return { kind: 'Delete manual payment', item, choice: 'Deleted', method: 'DELETE', path: `/transactions/${t.id}`, body: null, targets: { txns: [t.id] } }
+  },
+  upsertOwnAccount(input: { id?: number; label: string; bank: string; kind: 'bank' | 'credit_card'; last4: string }): NewOp {
+    return {
+      kind: `Account: ${input.label}`,
+      item: `${input.bank.toUpperCase()} · ${input.last4}`,
+      choice: input.label,
+      method: 'PUT',
+      path: '/profile/accounts',
+      body: input.id ? input : { label: input.label, bank: input.bank, kind: input.kind, last4: input.last4 },
+      targets: {},
+    }
+  },
+  deleteOwnAccount(id: number, label: string): NewOp {
+    return { kind: `Remove account: ${label}`, item: label, choice: 'Removed', method: 'DELETE', path: `/profile/accounts/${id}`, body: null, targets: {} }
+  },
+}
+
+/** Optimistic manual transactions waiting in the outbox (visible offline before Render sync). */
+export function pendingManualTxns(ops: Op[], categories: Category[], labels: LabelSummary[]): { txn: Txn; op: Op }[] {
+  const catNames = new Map(categories.map((c) => [c.slug, c.name]))
+  const labelNames = new Map(labels.map((l) => [l.id, l.name]))
+  const out: { txn: Txn; op: Op }[] = []
+  for (const op of ops) {
+    if (op.method !== 'POST' || op.path !== '/transactions' || op.state === 'failed') continue
+    const b = op.body as {
+      direction: 'debit' | 'credit'
+      amount_paise: number
+      counterparty: string | null
+      txn_time_utc: string
+      category: string | null
+      label_id: number | null
+    } | null
+    if (!b || !b.amount_paise) continue
+    const cat = b.category || 'uncategorised'
+    const labelName = b.label_id ? labelNames.get(b.label_id) : undefined
+    out.push({
+      op,
+      txn: {
+        id: -op.seq,
+        time_utc: b.txn_time_utc || op.created_at,
+        amount_paise: b.amount_paise,
+        direction: b.direction,
+        display_name: b.counterparty || op.item,
+        person_id: null,
+        role: b.direction === 'debit' ? 'spend' : 'uncertain',
+        role_basis: 'owner',
+        category: cat,
+        category_name: catNames.get(cat) ?? op.choice ?? 'Uncategorised',
+        category_basis: 'owner',
+        label: b.label_id && labelName ? { id: b.label_id, name: labelName } : null,
+        manual: true,
+      },
+    })
+  }
+  return out.reverse()
+}
+
+/** Manual transaction ids queued for deletion in the outbox. */
+export function deletedTxnIds(ops: Op[]): Set<number> {
+  const gone = new Set<number>()
+  for (const op of ops) {
+    if (op.method === 'DELETE' && /^\/transactions\/\d+$/.test(op.path) && op.state !== 'failed') {
+      const id = Number(op.path.slice('/transactions/'.length))
+      if (Number.isFinite(id)) gone.add(id)
+    }
+  }
+  return gone
 }

@@ -36,10 +36,15 @@ export interface FlashSms {
    *  back, with its predictive animation), and leaving the app when it had not after all. */
   setBackHandled?(options: { handled: boolean }): Promise<void>
   leave?(): Promise<void>
-  /** UpgradePhase 1.1: sync learned merchant/VPA names and categories for instant offline alerts. */
+  /** UpgradePhase 1.1 & 2: sync learned merchant/VPA names and categories for instant offline alerts. */
   syncMerchantCache?(options: {
     entries: { key: string; name: string; category?: string; categoryName?: string }[]
-  }): Promise<{ cached: number }>
+    categories?: { slug: string; name: string }[]
+  }): Promise<{ cached: number; categories?: number }>
+  /** UpgradePhase 2: NotificationListenerService status, settings launcher, and OEM rebind. */
+  notificationAccessStatus?(): Promise<{ enabled: boolean; connected: boolean }>
+  openNotificationAccess?(): Promise<{ opened: boolean }>
+  requestListenerRebind?(): Promise<{ requested: boolean; enabled: boolean; connected: boolean }>
   addListener(event: 'uploaded', listener: (e: { stored: number }) => void): Promise<PluginListenerHandle>
   addListener(event: 'open', listener: (e: OpenAt) => void): Promise<PluginListenerHandle>
   addListener(event: 'back', listener: () => void): Promise<PluginListenerHandle>
@@ -205,7 +210,24 @@ export async function syncMerchantCacheFromSnapshot(snapshot: Snapshot): Promise
     }
   }
   const entries = [...map.values()].slice(0, 500)
-  await plugin.syncMerchantCache({ entries }).catch(() => {})
+  const categories = (snapshot.categories ?? []).map((c) => ({ slug: c.slug, name: c.name }))
+  await plugin.syncMerchantCache({ entries, categories }).catch(() => {})
+}
+
+export async function notificationAccessStatus(): Promise<{ enabled: boolean; connected: boolean }> {
+  if (!plugin?.notificationAccessStatus) return { enabled: false, connected: false }
+  return plugin.notificationAccessStatus().catch(() => ({ enabled: false, connected: false }))
+}
+
+export async function openNotificationAccess(): Promise<void> {
+  await plugin?.openNotificationAccess?.().catch(() => {})
+}
+
+export async function requestListenerRebind(): Promise<{ requested: boolean; enabled: boolean; connected: boolean }> {
+  if (!plugin?.requestListenerRebind) return { requested: false, enabled: false, connected: false }
+  const res = await plugin.requestListenerRebind().catch(() => ({ requested: false, enabled: false, connected: false }))
+  await loadSms()
+  return res
 }
 
 /** Sign-out (D-122; 5B-2, D-143): revoke this phone on the server (best effort, 5 s), then

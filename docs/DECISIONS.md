@@ -2237,3 +2237,52 @@ redeliveries without losing legitimate identical ₹50 payments:
     `txnTimeUtc` so carrier redeliveries across IST midnight also collapse cleanly.
   - `seen_inbox_ids` tracks processed Telephony `_id`s so 10-min overlap rescans or "Scan
     history again" never re-count an inbox row in `recent_sms`.
+
+## D-164 On-device Payment Notification Listener and cross-source payee enrichment (2026-12-17)
+
+UpgradePhase 2. Adds a Play-safe `NotificationListenerService` (`FlashNotificationListener.kt`)
+driven by single-source-of-truth declarative rules (`shared/rules/notif_rules_v1.json`, synced
+via `scripts/sync_rules.py`, parsed by pure-Kotlin `NotificationParser.kt`) covering 12 major
+Indian UPI & bank packages (GPay, PhonePe, Paytm, BHIM, Amazon Pay, CRED, YONO SBI, HDFC,
+ICICI, Axis, Kotak).
+- Raw notification text is discarded in memory immediately after on-device parsing and NEVER
+  stored in SQLite or uploaded to Postgres/Render. Collect requests, OTPs, promos, failed/pending
+  alerts, and chat messages are strictly rejected.
+- Samsung/OEM re-posts are suppressed via `seen_notif_keys`; OEM disconnects trigger
+  `NotificationListenerService.requestRebind()` on disconnect, app launch, and resume.
+- When both an SMS and a push notification fire within ±2 min on-device for the same
+  `(direction, amount_paise)`, `Notify.postInstant()` updates the existing notification in-place
+  (`setOnlyAlertOnce(true)`) instead of showing two redundant alerts.
+- Backend `payees_compatible()` allows VPA-only SMS payees (e.g. `*0008@ybl`) to match
+  name-only notification payees (e.g. `TEST PERSON ALPHA`) unless conflicting known brands.
+  `merge_counterparty()` combines both as `"<Name> <vpa>"` on cross-source merge (in either
+  arrival order) so `merchant.py` renders the human display name while preserving `vpa:<vpa>`
+  for `PartyText` matching (D-068) and SMS keeps `bank`, `account_last4`, and `utr_norm`.
+
+## D-165 Instant native debit categorisation modal sheet (zero WebView boot) (2026-12-17)
+
+Debit payment notifications carry **Categorise** and **Ignore** actions. Tapping **Categorise**
+launches non-exported translucent `QuickCategoriseActivity` (`AppTheme.QuickSheet`,
+`excludeFromRecents="true"`, `taskAffinity=""`) directly over the current app in <50 ms without
+waking `MainActivity` or Capacitor WebView. It renders cached categories synced from the
+snapshot (`category_cache` in `SmsQueue.kt` DB v6, with `DEFAULT_CATEGORIES` fallback), an
+**"Always for [Payee]"** toggle (updating `merchant_cache` locally when checked), and an
+**Ignore** button. `POST /api/v1/ingest/transactions` and `POST /api/v1/ingest/actions` now
+accept `quick_action` / `action` values `"set_category"` (validated against `CATEGORIES`,
+`scope="merchant" | "txn"`) and `"ignore"`, strictly scoped to `device.owner_id`.
+
+## D-166 Fast offline Manual Entry and in-app Own Accounts management (2026-12-17)
+
+Adds public-user CRUD routes through `ops.write()` (`Idempotency-Key` + recompute, CORS
+`METHODS` extended with `PATCH`, 55-route two-user isolation in `test_isolation.py`):
+- `POST /api/v1/transactions` (201), `PATCH /api/v1/transactions/{txn_id}`, and
+  `DELETE /api/v1/transactions/{txn_id}` for manual entries (`bank="MANUAL"`, `hints=["manual"]`,
+  `IngestEvent.source="manual"`; SMS/notification rows return `409`; deletes mark `superseded`).
+  Exposed via `+ Add` (`AddTxnSheet`, `?add`) through IndexedDB `outbox.ts` with optimistic
+  rendering on Home and Transactions offline.
+- `GET /api/v1/profile/accounts`, `PUT /api/v1/profile/accounts`, and
+  `DELETE /api/v1/profile/accounts/{account_id}` (and `snapshot.profile.accounts`) so any user
+  can manage their own bank accounts and credit cards (last 4 digits) in `ProfileSheet` without
+  CLI `owner.json` (`source="file"` accounts remain protected with `409`).
+- `BankSms.tsx` is upgraded into unified **Auto-Capture** (Payment Notifications default, Bank
+  SMS optional, Manual Entry zero-permission) with a live **Capture Health** card.

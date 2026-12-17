@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, model_validator
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -250,6 +250,7 @@ def _item(
         "label": {"id": lab.id, "name": lab.name} if lab else None,
         "generic": generic,
         "statement": statement,
+        "manual": "manual" in hints,
         # Asks the owner "Looks right?" until answered, or until it is not a payment.
         "check": asks and checked is None and d.role not in ("ignored", "duplicate"),
         # The "Investment" tag (D-136): confirmed, suggested (to confirm) or null.
@@ -937,5 +938,131 @@ def separate_person(owner: Owner, session: Db, op: ops.OpDep, txn_id: Id):
     def action() -> dict:
         owner_actions.separate_person(session, owner, txn_id)
         return {"id": txn_id, "into": None}
+
+    return ops.write(session, owner, op, action)
+
+
+# --- Manual transactions & in-app own accounts (UpgradePhase 2) ---------------------------
+
+
+class ManualTxnCreate(Body):
+    direction: Literal["debit", "credit"]
+    amount_paise: int = Field(gt=0, le=10**14)
+    counterparty: str | None = Field(default=None, max_length=120)
+    txn_time_utc: AwareDatetime | None = None
+    category: str | None = Field(default=None, max_length=40)
+    label_id: int | None = Field(default=None, ge=1, le=MAX_ID)
+    channel: Literal["cash", "upi", "card", "bank_transfer", "other"] = "cash"
+
+
+class ManualTxnUpdate(Body):
+    direction: Literal["debit", "credit"] | None = None
+    amount_paise: int | None = Field(default=None, gt=0, le=10**14)
+    counterparty: str | None = Field(default=None, max_length=120)
+    txn_time_utc: AwareDatetime | None = None
+    category: str | None = Field(default=None, max_length=40)
+    channel: Literal["cash", "upi", "card", "bank_transfer", "other"] | None = None
+
+
+class OwnAccountUpsert(Body):
+    id: int | None = Field(default=None, ge=1, le=MAX_ID)
+    label: str = Field(min_length=1, max_length=80)
+    bank: str = Field(min_length=2, max_length=20)
+    kind: Literal["bank", "bank_account", "credit_card", "wallet", "fd"] = "bank"
+    last4: str = Field(pattern=r"^\d{4}$")
+
+
+@router.post("/transactions", status_code=201)
+def create_manual_transaction(owner: Owner, session: Db, op: ops.OpDep, body: ManualTxnCreate):
+    """Add a manual cash/UPI/card transaction via the outbox (UpgradePhase 2)."""
+
+    def action() -> dict:
+        made = owner_actions.create_manual_transaction(
+            session,
+            owner,
+            direction=body.direction,
+            amount_paise=body.amount_paise,
+            counterparty=body.counterparty,
+            txn_time_utc=body.txn_time_utc,
+            category=body.category,
+            label_id=body.label_id,
+            channel=body.channel,
+            op_key=op.key,
+            source="app",
+        )
+        return {"id": made.id, "manual": True}
+
+    return ops.write(session, owner, op, action, body.model_dump(mode="json"), status=201)
+
+
+@router.patch("/transactions/{txn_id}")
+def update_manual_transaction(
+    owner: Owner, session: Db, op: ops.OpDep, txn_id: Id, body: ManualTxnUpdate
+):
+    """Edit a manual transaction (SMS/notification transactions remain immutable)."""
+
+    def action() -> dict:
+        updated = owner_actions.update_manual_transaction(
+            session,
+            owner,
+            txn_id,
+            direction=body.direction,
+            amount_paise=body.amount_paise,
+            counterparty=body.counterparty,
+            counterparty_set="counterparty" in body.model_fields_set,
+            txn_time_utc=body.txn_time_utc,
+            category=body.category,
+            channel=body.channel,
+            source="app",
+        )
+        return {"id": updated.id, "manual": True}
+
+    return ops.write(session, owner, op, action, body.model_dump(mode="json", exclude_unset=True))
+
+
+@router.delete("/transactions/{txn_id}")
+def delete_manual_transaction(owner: Owner, session: Db, op: ops.OpDep, txn_id: Id):
+    """Remove a manual transaction (marks superseded; recompute updates totals)."""
+
+    def action() -> dict:
+        owner_actions.delete_manual_transaction(session, owner, txn_id)
+        return {"id": txn_id, "deleted": True}
+
+    return ops.write(session, owner, op, action)
+
+
+@router.get("/profile/accounts", dependencies=Fresh)
+def get_own_accounts(owner: Owner, session: Db) -> dict:
+    """The owner's bank accounts and credit cards for self-transfer & card-bill detection."""
+    return {"accounts": owner_actions.own_accounts(session, owner)}
+
+
+@router.put("/profile/accounts")
+def upsert_own_account(owner: Owner, session: Db, op: ops.OpDep, body: OwnAccountUpsert):
+    """Create or update an in-app own bank account or credit card."""
+
+    def action() -> dict:
+        acct = owner_actions.upsert_own_account(
+            session,
+            owner,
+            account_id=body.id,
+            label=body.label,
+            bank=body.bank,
+            kind=body.kind,
+            last4=body.last4,
+            source="app",
+        )
+        return {"account": acct}
+
+    return ops.write(session, owner, op, action, body.model_dump())
+
+
+@router.delete("/profile/accounts/{account_id}")
+def delete_own_account(owner: Owner, session: Db, op: ops.OpDep, account_id: Id):
+    """Delete an in-app own bank account or credit card."""
+
+    def action() -> dict:
+        owner_actions.delete_own_account(session, owner, account_id)
+        return {"id": account_id, "deleted": True}
 
     return ops.write(session, owner, op, action)

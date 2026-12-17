@@ -11,7 +11,7 @@ export const HEADER = {
   deferRecompute: 'X-Defer-Recompute',
 } as const
 
-export const METHODS = ['GET', 'PUT', 'POST', 'DELETE'] as const
+export const METHODS = ['GET', 'PUT', 'POST', 'PATCH', 'DELETE'] as const
 
 /** Response headers the app reads. */
 export const EXPOSED = ['ETag'] as const
