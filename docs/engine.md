@@ -739,3 +739,16 @@ person in the 90 days before takes the one person whose payment fits (`_masked_p
 the same in `credits.payback_links`); two or more: no match. Tests: `tests/test_paybacks.py`
 (masked to payee, two payees with one visible end, another handle or end, a blank mask, too
 old, a joined identity, never on amount alone).
+
+
+---
+
+## UpgradePhase 1 Engine Changes (D-159, D-160)
+
+Engine versions: `hdfc-1.3.0`, `sbi-1.1.0`, `generic-1.1.0`, `merchant-1.2.0`, `reconcile-1.8.0`, `categorise-1.4.0`.
+
+- **Single-source-of-truth declarative rules (`shared/rules/`):** `bank_senders.json` (59 sender cores across 27+ Indian banks/card issuers + `PHONPE` in `not_banks`) and `templates_v1.json` (HDFC & SBI templates) are synced by `scripts/sync_rules.py` to `backend/app/engine/shared/` and `mobile/android/app/src/main/assets/rules/`. Both Python and Kotlin `ParserEngine.kt` load these identical JSON files and pass the shared fixture corpus (`hdfc.json`, `sbi.json`, `generic_sms.json`).
+- **TRAI DLT & Generic Fallback:** `parse_message()` rejects TRAI `-P` promotional suffixes upfront. When a dedicated bank parser (`HDFC`, `SBI`) fails `fullmatch` on a non-notice message, it falls back to `generic.parse()` (carrying `hints=("generic", ...)` so To-do asks the user to verify) instead of dropping the transaction.
+- **Hardened Filters (`generic-1.1.0`):** Adds `credit_limit` rejection for credit-limit enhancement/revision alerts and expands promotional and failed/declined/blocked patterns.
+- **Reversal & Same-Account UTR Reconciliation (`hdfc-1.3.0`, `reconcile-1.8.0`):** HDFC `H10` card reversals parse as `type="credit"` with hint `"reversal"` and stay `uncertain` (`CR_reversal_unmatched`) unless matched to an earlier debit (`RF_same_amount`). Opposite-direction pairs on the **same** `(bank, account_last4)` sharing a canonical 12-digit UTR within 24 h auto-link as `refund` (`RF_same_utr`), distinct from `ST_reference` (two *different* own accounts).
+- **Merchant Normalisation (`merchant-1.2.0`):** Expands `CONSUMER_HANDLES` to include `ybl`, `ibl`, `axl`, `paytm`, `ptyes`, `pthdfc`, `ptsbi`, `ptaxis`, `apl`, `yapl`, `rapl`, `upi` (guarding merchant QR local parts like `q...@ybl` and `paytmqr...@paytm` so they stay `business`), and expands `GATEWAY_PREFIXES` (`rzp*`, `bharatpe*`, `phonepe*`, `cashfree*`, `billdesk*`, `pinelabs*`, `juspay*`).

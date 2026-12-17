@@ -2377,6 +2377,16 @@
     "unknown": "generic_unsure",
     "detail": "amount_format"
    }
+  },
+  {
+   "id": "N054-credit_limit",
+   "sender": "VM-ICICIB",
+   "received_at": "2026-03-10T06:00:00Z",
+   "body": "Dear Customer, your ICICI Bank Credit Card XX4821 credit limit has been enhanced to Rs.2,00,000.00.",
+   "expect": {
+    "unknown": "not_a_transaction",
+    "detail": "credit_limit"
+   }
   }
  ]
 }

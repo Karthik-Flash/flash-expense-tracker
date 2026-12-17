@@ -256,6 +256,24 @@ class FlashSmsPlugin : Plugin() {
         }
     }
 
+    /** Sync a compact learned merchant/VPA -> (name, category) map for instant offline notifications. */
+    @PluginMethod
+    fun syncMerchantCache(call: PluginCall) {
+        val raw = call.getArray("entries") ?: return call.resolve()
+        val entries = ArrayList<CachedMerchant>(raw.length())
+        for (i in 0 until raw.length()) {
+            val obj = raw.optJSONObject(i) ?: continue
+            val key = obj.optString("key", "").trim()
+            val name = obj.optString("name", "").trim()
+            if (key.isEmpty() || name.isEmpty()) continue
+            val cat = obj.optString("category", "").takeIf { it.isNotEmpty() }
+            val catName = obj.optString("categoryName", "").takeIf { it.isNotEmpty() }
+            entries.add(CachedMerchant(key, name, cat, catName))
+        }
+        SmsQueue(context).replaceMerchantCache(entries)
+        call.resolve(JSObject().put("cached", entries.size))
+    }
+
     /** "Copy diagnostics": the status and the last 100 events. Codes and counts only. */
     @PluginMethod
     fun diagnostics(call: PluginCall) {
@@ -270,22 +288,27 @@ class FlashSmsPlugin : Plugin() {
     private fun statusObject(): JSObject {
         val store = Store(context)
         val queue = SmsQueue(context)
-        val (queued, awaiting) = queue.counts()
+        val (queued, pendingActions) = queue.counts()
         val power = context.getSystemService(PowerManager::class.java)
         val events = JSArray()
         for (e in queue.events().take(20)) events.put(JSObject().put("at", e.atMs).put("type", e.type).put("detail", e.detail))
+        val parserVersion = runCatching { Sync.engine(context).rulesVersion }.getOrDefault("rules-1.0.0")
         return JSObject().apply {
             put("available", true)
             put("deviceId", store.deviceId)
             put("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(60))
             put("permission", state("sms"))
             put("notifications", if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) (if (Notify.allowed(context)) "granted" else "denied") else state("notifications"))
+            put("instantNotifyReady", Notify.allowed(context))
+            put("parserVersion", parserVersion)
             put("connected", store.connected)
             store.user?.let { put("user", it) }
             put("revoked", store.revoked)
             put("signedOut", store.signedOut)
             put("queued", queued)
-            put("awaiting", awaiting)
+            put("awaiting", 0)
+            put("pendingActions", pendingActions)
+            put("uploadedCount", queue.uploadedCount())
             put("dropped", store.dropped)
             store.lastUpload()?.let { (at, stored) -> put("lastUpload", JSObject().put("at", at).put("stored", stored)) }
             store.lastAttempt()?.let { (at, result) -> put("lastAttempt", JSObject().put("at", at).put("result", result)) }

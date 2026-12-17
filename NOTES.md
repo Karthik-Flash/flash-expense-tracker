@@ -6,15 +6,24 @@ Status, open items and where things are. Updated after every task. The commands 
 
 ## Status
 
+**UpgradePhase 1 + 1.1 implemented on `feat/phase1-on-device-parser-instant-notify`** (17 Dec 2026):
+100% on-device Kotlin SMS parsing (`ParserEngine.kt` + shared declarative `shared/rules/` JSON),
+zero raw-SMS transmission/storage for phone uploads (`POST /api/v1/ingest/transactions`,
+`ingest_events`), 3-tier deduplication (time-unbounded bank-agnostic UTR, event-scoped ref-less
+key, ±2 h / same-IST-day date-only cross-source upgrade window + Android `seen_inbox_ids` &
+telecom-redelivery hardening), generic fallback for HDFC/SBI, H10 reversal reconciliation +
+`RF_same_utr`, instant local notifications (<20 ms) with local merchant cache, one-tap
+"Paid back" / "Not paid back" notification actions (`NotificationActionReceiver` +
+`POST /api/v1/ingest/actions`), and `GZipMiddleware(minimum_size=500)`.
+
 **Phase 5 is done and deployed** (28 Nov 2026): Flash on Android with bank SMS read on the
 phone, several users with invites, Insights (analytics, export, profile, admin), rules and
 per-credit answers, the back button, categorise-1.4.0, To-do clean-up and weekly backups.
-Tags: `phase-5-done`, `phase-5-final`, `phase-5-wrapped`. The project pauses for about a
-month; then **Phase 6: the Play Store** (below).
+Tags: `phase-5-done`, `phase-5-final`, `phase-5-wrapped`.
 
-Engine versions: `hdfc-1.2.0`, `sbi-1.0.0`, `generic-1.0.0`, `stmt-hdfc-1.1.0`,
-`merchant-1.1.1`, `reconcile-1.7.1`, `categorise-1.4.0`. Alembic head: `0019`. Decisions:
-D-001 to D-158 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
+Engine versions: `hdfc-1.3.0`, `sbi-1.1.0`, `generic-1.1.0`, `stmt-hdfc-1.1.0`,
+`merchant-1.2.0`, `reconcile-1.8.0`, `categorise-1.4.0`. Alembic head: `0020`. Decisions:
+D-001 to D-163 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
 [CHANGELOG.md](CHANGELOG.md). The per-task log of Phases 0 to 5 is in git history (tag
 `phase-5-final`).
 

@@ -2156,3 +2156,84 @@ same device could see them for a moment: cleared on every reset now; (6) the sam
 notification's payment basics; (7) "senders to confirm" in the month's summary and
 `/senders` would have disagreed with To-do once a sender was left as is: one function now
 marks them everywhere (D-156).
+
+
+## D-159 On-device SMS parsing and zero raw-SMS server upload (2026-12-17)
+
+Supersedes raw SMS transmission and server-side storage for Android phone uploads (D-004,
+D-123, D-124). Bank SMS parsing now runs 100% on-device in pure-Kotlin `ParserEngine.kt`,
+loading the single-source-of-truth declarative rules (`shared/rules/bank_senders.json` expanded
+to 25+ Indian banks/card issuers and `shared/rules/templates_v1.json`, synced to backend and
+Android assets by `scripts/sync_rules.py`). Python ↔ Kotlin parity is verified against the
+shared `hdfc.json`, `sbi.json`, and `generic_sms.json` fixtures. Android `SmsReceiver.kt`,
+`Inbox.kt`, `SmsQueue.kt` (DB v3), `Wire.kt`, and `Sync.kt` discard raw SMS text immediately
+after parsing, reconcile live vs inbox twins locally using SHA-256 hashes, record uploaded
+event hashes permanently in `uploaded_events` (replacing the 3-day `seen` TTL so historical
+rescans never re-upload), and transmit only structured fields to `POST /api/v1/ingest/transactions`
+(stored in `ingest_events`, Alembic `0020`, with no raw body column). `POST /api/v1/ingest/sms`
+remains backward-compatible until the new APK is verified on device.
+
+## D-160 Generalised parser fallback, merchant/reconcile upgrades, and 3-tier deduplication (2026-12-17)
+
+Engine bumps: `hdfc-1.3.0`, `sbi-1.1.0`, `generic-1.1.0`, `merchant-1.2.0`, `reconcile-1.8.0`.
+- Dedicated bank parsers (`HDFC`, `SBI`) fall back to `generic.parse()` (hint `"generic"`) when
+  an alert fails `fullmatch` and is not an explicit notice/OTP/promo/credit-limit/failed SMS;
+  TRAI `-P` promotional suffixes are rejected inside `parse_message()`.
+- `hdfc-1.3.0` changes `H10` card reversals from `type="refund"` to `type="credit"` with hint
+  `"reversal"`; `reconcile-1.8.0` leaves unmatched reversals as `uncertain` (`CR_reversal_unmatched`)
+  and promotes them to `refund` only when linked to an earlier debit (`RF_same_amount`), and adds
+  `RF_same_utr` so same-account opposite-direction canonical 12-digit UTR pairs auto-link as
+  refunds distinct from `ST_reference` (different own accounts).
+- `merchant-1.2.0` syncs `CONSUMER_HANDLES` with `categorise.PERSONAL_HANDLE` (excluding
+  merchant QR local parts so `q...@ybl` and `paytmqr...@paytm` stay `business`) and expands
+  `GATEWAY_PREFIXES` (`rzp*`, `bharatpe*`, `phonepe*`, `cashfree*`, `billdesk*`, `pinelabs*`,
+  `juspay*`).
+- 3-tier deduplication (`pipeline/dedupe.py`, `pipeline/store.py`, `transactions.utr_norm`):
+  - Tier 1: bank-agnostic canonical UTR key `sha256("utr", direction, amount_paise, utr_norm)`
+    for globally unique refs (12-digit UPI/IMPS RRN or 16-22 char NEFT/RTGS UTR; never short card
+    auth codes or mandate IDs). Merges SMS + notification alerts across bank labels while keeping
+    opposite-direction legs separate for Reconcile.
+  - Tier 2: event-scoped `sha256("evt", source, client_event_hash)` for ref-less structured
+    events (using on-device occurrence indices `0, 1, ...`), eliminating same-minute ₹50 false merges.
+  - Tier 3: ±3 min cross-source (`notification` ↔ `sms`) upgrade window matching on `(owner_id,
+    direction, amount_paise)` + compatible payee when exactly one unlinked opposite-source match
+    exists (SMS fields win); >1 match records `DuplicateCandidate(rule="cross_source_3min")`.
+
+## D-161 Instant local notifications and one-tap Paid back device actions (2026-12-17)
+
+UpgradePhase 1.1. `SmsReceiver.kt` posts a local Android notification via `Notify.postInstant()`
+immediately (<20 ms) after on-device parsing succeeds—before `WorkManager` wakes Render—using a
+compact local `merchant_cache` synced from the snapshot (`FlashSmsPlugin.syncMerchantCache`).
+Incoming non-refund/non-reversal/non-card-bill credits include two `NotificationCompat.Action`
+buttons (**Paid back** and **Not paid back**) backed by a non-exported
+`NotificationActionReceiver` (`PendingIntent.getBroadcast`, unique requestCode per notification).
+Tapping either cancels the notification without launching `MainActivity` or waking the WebView,
+attaching `quick_action` directly if the event is still in `ready_events` or queueing a durable
+action for `POST /api/v1/ingest/actions` (authenticated by the Keystore-sealed ingest device
+token + `Idempotency-Key`, strictly scoped to `device.owner_id`, checked in `test_isolation.py`).
+
+## D-162 Lower gzip threshold for Render free tier (2026-12-17)
+
+`GZipMiddleware(minimum_size=500)` in `backend/app/main.py` compresses smaller JSON responses
+(ingest responses, summaries, analytics) to reduce Render/Supabase egress overhead.
+
+## D-163 Delayed Indian bank SMS deduplication hardening (2026-12-17)
+
+Extends D-160 to handle real-world 30–90+ minute Indian bank SMS delivery delays and carrier
+redeliveries without losing legitimate identical ₹50 payments:
+- **Tier 1 (UTR):** Confirmed time-unbounded (`utr_key(direction, amount_paise, utr_norm)` has
+  no window cap, so a UTR-bearing SMS arriving hours or days later always merges cleanly).
+- **Tier 3 (Cross-source notification ↔ SMS):** `_cross_source_matches()` compares parsed
+  in-body `txn_time_utc` (preferred over SMS `received_at`) and auto-upgrades in-place (SMS
+  fields win, preserving notification's exact clock time when the delayed SMS is date-only)
+  when **exactly 1** compatible unlinked opposite-source match exists within **±2 hours** OR on
+  the **same IST calendar day** when either side has `time_inferred=True`. When **>1** match
+  exists (e.g. two genuine ₹50 payments 5 min apart), nothing is silently dropped;
+  `DuplicateCandidate(rule="cross_source_2h")` rows are created for To-do.
+- **Android telecom redelivery & rescan safety (`SmsQueue.kt` DB v4, `Wire.kt`):**
+  - Exact ref-less SMS redelivered 60+ min later on the same IST day falls outside the ±10 min
+    `recent_sms` window (`occIndex = 0`) and collides on the permanent `uploaded_events` ledger.
+  - Explicit-timestamp SMS (`timeInferred=false`) derive their hash `istDay` from in-body
+    `txnTimeUtc` so carrier redeliveries across IST midnight also collapse cleanly.
+  - `seen_inbox_ids` tracks processed Telephony `_id`s so 10-min overlap rescans or "Scan
+    history again" never re-count an inbox row in `recent_sms`.

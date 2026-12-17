@@ -24,11 +24,14 @@ def test_shared_sender_table(case: dict) -> None:
 
 
 def test_bank_registry() -> None:
-    assert bank_for("HDFCBK") == bank_for("HDFCBN") == "HDFC"
-    assert bank_for("SBIBNK") == "SBI"
+    assert bank_for("HDFCBK") == bank_for("HDFCBN") == bank_for("HDFCCC") == "HDFC"
+    assert bank_for("SBIBNK") == bank_for("SBICRD") == bank_for("SBICARD") == "SBI"
+    assert bank_for("ICICIB") == bank_for("ICICIT") == "ICICI"
+    assert bank_for("IDFCFB") == "IDFC"
+    assert bank_for("ONECAR") == "ONECARD"
     assert bank_for("ABC123@RBM.GOOG") is None
     assert bank_for("+919876543210") is None
-    assert len(SENDER_BANKS) == 14
+    assert len(SENDER_BANKS) >= 50
 
 
 # --- Money --------------------------------------------------------------------

@@ -14,9 +14,12 @@ A parser may name an info fallback: a message that matches no template and
 contains no amount is then other_info under that template id.
 """
 
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import cache
+from pathlib import Path
 
 from app.engine.models import MONEY_TYPES, ParsedMessage, Unknown
 from app.engine.money import AmountError, to_paise
@@ -44,6 +47,53 @@ def normalise(body: str) -> str:
 
 def has_amount(text: str) -> bool:
     return ANY_AMOUNT.search(text) is not None
+
+
+@cache
+def _rules_doc() -> dict:
+    path = Path(__file__).resolve().parent.parent / "shared" / "templates_v1.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def expand_pattern(pattern: str, parts: dict[str, str]) -> str:
+    for key, value in parts.items():
+        pattern = pattern.replace(key, value)
+    return pattern
+
+
+def load_bank_config(
+    bank: str,
+) -> tuple[
+    str,
+    tuple["Template", ...],
+    tuple[re.Pattern[str], ...],
+    tuple[tuple[str, re.Pattern[str]], ...],
+    str | None,
+]:
+    """Load (version, templates, foreign_currency, refuse_patterns, info_fallback) from
+    shared/templates_v1.json (single source of truth shared with Kotlin)."""
+    doc = _rules_doc()
+    parts: dict[str, str] = doc["parts"]
+    cfg = doc["banks"][bank]
+    flags = re.IGNORECASE if cfg.get("case_insensitive") else 0
+    templates = tuple(
+        Template(
+            t["id"],
+            re.compile(expand_pattern(t["pattern"], parts), flags),
+            t["type"],
+            t.get("channel"),
+            tuple(t.get("hints") or ()),
+        )
+        for t in cfg["templates"]
+    )
+    foreign = tuple(
+        re.compile(expand_pattern(p, parts), flags) for p in cfg.get("foreign_currency") or ()
+    )
+    refuse = tuple(
+        (r["reason"], re.compile(expand_pattern(r["pattern"], parts), re.IGNORECASE))
+        for r in cfg.get("refuse_patterns") or ()
+    )
+    return cfg["version"], templates, foreign, refuse, cfg.get("info_fallback")
 
 
 @dataclass(frozen=True)

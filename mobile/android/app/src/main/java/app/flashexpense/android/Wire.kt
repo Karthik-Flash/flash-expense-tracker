@@ -1,14 +1,15 @@
 package app.flashexpense.android
 
+import app.flashexpense.android.parser.MoneyAndTime
+import app.flashexpense.android.parser.ParsedEvent
 import java.time.Instant
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * One bank SMS as the queue holds it: the inbox row's _id (or "live-<n>" for a live copy),
- * address, body and date (ms, UTC). [origin]: "inbox" or "live" (5B-2, D-139); [notify]: a new
- * payment from it may be announced (live, or an inbox row read soon after it came, D-142).
+ * Ephemeral inbox row read in memory during an on-device scan. Parsed immediately by
+ * ParserEngine; raw SMS text is NEVER persisted to SQLite or uploaded off the phone.
  */
 data class InboxRow(
     val msgId: String,
@@ -19,7 +20,88 @@ data class InboxRow(
     val notify: Boolean = false,
 )
 
-/** A payment the server made from an upload (the answer's new_transactions, D-141). */
+/**
+ * Structured transaction event queued for POST /api/v1/ingest/transactions.
+ * Carries zero raw SMS text — only extracted fields + deterministic client_event_hash.
+ */
+data class QueuedEvent(
+    val clientEventHash: String,
+    val source: String = "sms", // sms | notification | manual
+    val origin: String = "inbox", // live | inbox
+    val bank: String,
+    val templateId: String,
+    val parserVersion: String,
+    val type: String, // debit | credit | refund
+    val direction: String, // debit | credit
+    val amountPaise: Long,
+    val currency: String = "INR",
+    val accountLast4: String?,
+    val channel: String?,
+    val counterpartyRaw: String?,
+    val reference: String?,
+    val utrNorm: String?,
+    val balancePaise: Long?,
+    val txnTimeUtc: String,
+    val timeInferred: Boolean,
+    val receivedAtUtc: String,
+    val receivedMs: Long,
+    val hints: List<String> = emptyList(),
+    val quickAction: String? = null, // payback_yes | payback_no | null
+    val notify: Boolean = false,
+) {
+    companion object {
+        fun fromParsed(
+            eventHash: String,
+            parsed: ParsedEvent,
+            receivedMs: Long,
+            origin: String,
+            source: String = "sms",
+            notify: Boolean = false,
+        ): QueuedEvent = QueuedEvent(
+            clientEventHash = eventHash,
+            source = source,
+            origin = origin,
+            bank = parsed.bank,
+            templateId = parsed.templateId,
+            parserVersion = parsed.parserVersion,
+            type = parsed.type,
+            direction = parsed.direction ?: if (parsed.type == "debit") "debit" else "credit",
+            amountPaise = parsed.amountPaise ?: 0L,
+            currency = parsed.currency ?: "INR",
+            accountLast4 = parsed.accountLast4,
+            channel = parsed.channel,
+            counterpartyRaw = parsed.counterpartyRaw,
+            reference = parsed.reference,
+            utrNorm = parsed.utrNorm,
+            balancePaise = parsed.balancePaise,
+            txnTimeUtc = parsed.txnTimeUtc ?: Wire.isoUtc(receivedMs),
+            timeInferred = parsed.timeInferred ?: true,
+            receivedAtUtc = Wire.isoUtc(receivedMs),
+            receivedMs = receivedMs,
+            hints = parsed.hints,
+            quickAction = null,
+            notify = notify,
+        )
+    }
+}
+
+/** Durable one-tap notification action queued for POST /api/v1/ingest/actions. */
+data class QueuedAction(
+    val opId: String,
+    val clientEventHash: String,
+    val action: String, // payback_yes | payback_no
+    val createdMs: Long,
+)
+
+/** Compact local merchant/VPA override entry synced from snapshot for instant offline notifications. */
+data class CachedMerchant(
+    val lookupKey: String,
+    val displayName: String,
+    val categorySlug: String?,
+    val categoryName: String?,
+)
+
+/** A payment the server made from an upload (or constructed locally for instant notification). */
 data class NewPayment(
     val deviceMsgId: String,
     val id: Long,
@@ -29,20 +111,55 @@ data class NewPayment(
     val categoryName: String?,
     val role: String?,
     val paidBackQuestion: Boolean,
-    /** 5G-A: the category slug and the time, so a tap opens the sheet before any download. */
     val category: String? = null,
     val timeUtc: String? = null,
+    val clientEventHash: String? = null,
 )
 
 /**
- * The pure parts of the phone's upload (D-124), testable on the JVM: the request body, what an
- * answer means, how the inbox is paged, and the token's AES-GCM sealing. No Android classes.
+ * Pure live/inbox reconciliation decision (JVM-testable). Given recent observations of the
+ * same (senderCore, normBodyHash) within ±10 min, decides whether an arriving copy is a twin
+ * of the other origin or a genuine occurrence with its deterministic occurrence index (0, 1, ...).
+ */
+object EventDedup {
+    data class Decision(val isTwin: Boolean, val occIndex: Int)
+
+    fun classify(existingOrigins: List<String>, incomingOrigin: String): Decision {
+        val mine = existingOrigins.count { it == incomingOrigin }
+        val other = existingOrigins.size - mine
+        return if (other > mine) Decision(isTwin = true, occIndex = mine) else Decision(isTwin = false, occIndex = mine)
+    }
+
+    fun eventIstDay(txnTimeUtc: String?, timeInferred: Boolean?, receivedMs: Long): String {
+        if (timeInferred == false && !txnTimeUtc.isNullOrBlank()) {
+            val parsedMs = runCatching { Instant.parse(txnTimeUtc).toEpochMilli() }.getOrNull()
+            if (parsedMs != null) return MoneyAndTime.istDay(parsedMs)
+        }
+        return MoneyAndTime.istDay(receivedMs)
+    }
+
+    fun eventHash(
+        senderCore: String,
+        normBodyHash: String,
+        receivedMs: Long,
+        occIndex: Int,
+        istDay: String = MoneyAndTime.istDay(receivedMs),
+    ): String = MoneyAndTime.smsEventHash(senderCore, normBodyHash, istDay, occIndex)
+}
+
+/**
+ * Pure wire encoding, answer parsing, paging, notification formatting and AES-GCM sealing.
+ * No Android classes, so every rule runs in fast JVM unit tests.
  */
 object Wire {
     const val BATCH = 500 // the server's limit per upload
     const val OVERLAP_MS = 10 * 60_000L // each run rescans the last 10 minutes before the cursor
-    const val AWAIT_MS = 24 * 60 * 60_000L // a live SMS not in the inbox after this is dropped
+    const val AWAIT_MS = 24 * 60 * 60_000L
     const val MATCH_MS = 10 * 60_000L // a live SMS and its inbox row: within 10 minutes
+    const val MAX_BODY_BYTES = 2048
+    const val MAX_SENDER = 64
+    const val GRACE_MS = 2 * 60_000L
+    const val NOTIFY_MS = 2 * 60 * 60_000L
 
     /** JSON string literal: quotes, backslashes and control characters escaped. */
     fun quote(text: String): String = buildString(text.length + 2) {
@@ -54,41 +171,65 @@ object Wire {
                 c == '\n' -> append("\\n")
                 c == '\r' -> append("\\r")
                 c == '\t' -> append("\\t")
-                c < ' ' || c == ' ' || c == ' ' -> append("\\u%04x".format(c.code))
+                c < ' ' || c == '\u2028' || c == '\u2029' -> append("\\u%04x".format(c.code))
                 else -> append(c)
             }
         }
         append('"')
     }
 
-    /** The inbox row's date as the server's received_at_utc: UTC ISO with milliseconds. */
+    private fun optStr(value: String?): String = value?.let(::quote) ?: "null"
+    private fun optLong(value: Long?): String = value?.toString() ?: "null"
+
+    /** Epoch ms -> UTC ISO with milliseconds. */
     fun isoUtc(ms: Long): String = Instant.ofEpochMilli(ms).toString()
 
-    /** POST /api/v1/ingest/sms body ("origin" is additive: the server reads "inbox" without it). */
-    fun batchJson(rows: List<InboxRow>): String = rows.joinToString(",", "{\"messages\":[", "]}") {
-        "{\"sender\":${quote(it.sender)},\"body\":${quote(it.body)}," +
-            "\"received_at_utc\":${quote(isoUtc(it.receivedMs))},\"device_msg_id\":${quote(it.msgId)}," +
-            "\"origin\":${quote(it.origin)}}"
+    /**
+     * POST /api/v1/ingest/transactions body: strictly structured parsed fields, ZERO raw SMS text.
+     */
+    fun eventsBatchJson(rows: List<QueuedEvent>): String = rows.joinToString(",", "{\"events\":[", "]}") { e ->
+        val hintsJson = e.hints.joinToString(",", "[", "]") { quote(it) }
+        buildString {
+            append('{')
+            append("\"client_event_hash\":${quote(e.clientEventHash)},")
+            append("\"source\":${quote(e.source)},")
+            append("\"origin\":${quote(e.origin)},")
+            append("\"bank\":${quote(e.bank)},")
+            append("\"template_id\":${quote(e.templateId)},")
+            append("\"parser_version\":${quote(e.parserVersion)},")
+            append("\"type\":${quote(e.type)},")
+            append("\"direction\":${quote(e.direction)},")
+            append("\"amount_paise\":${e.amountPaise},")
+            append("\"currency\":${quote(e.currency)},")
+            append("\"account_last4\":${optStr(e.accountLast4)},")
+            append("\"channel\":${optStr(e.channel)},")
+            append("\"counterparty_raw\":${optStr(e.counterpartyRaw)},")
+            append("\"reference\":${optStr(e.reference)},")
+            append("\"utr_norm\":${optStr(e.utrNorm)},")
+            append("\"balance_paise\":${optLong(e.balancePaise)},")
+            append("\"txn_time_utc\":${quote(e.txnTimeUtc)},")
+            append("\"time_inferred\":${e.timeInferred},")
+            append("\"received_at_utc\":${quote(e.receivedAtUtc)},")
+            append("\"hints\":$hintsJson,")
+            append("\"quick_action\":${optStr(e.quickAction)}")
+            append('}')
+        }
     }
 
-    const val MAX_BODY_BYTES = 2048 // the server's limits (app/api/devices.py Sms)
-    const val MAX_SENDER = 64
-    const val GRACE_MS = 2 * 60_000L // a live SMS whose inbox row has not come by then is sent itself
-    const val NOTIFY_MS = 2 * 60 * 60_000L // an inbox row older than this at queueing never notifies
+    /** POST /api/v1/ingest/actions body for one-tap notification actions. */
+    fun actionJson(action: QueuedAction): String =
+        "{\"client_event_hash\":${quote(action.clientEventHash)},\"action\":${quote(action.action)}}"
 
-    /** What the server would refuse as malformed (a 422 for the whole batch): never queued. */
+    /** Guard before on-device parsing (mirrors server size caps). */
     fun sendable(sender: String, body: String): Boolean =
         sender.isNotEmpty() && sender.length <= MAX_SENDER && body.isNotEmpty() &&
             body.toByteArray(Charsets.UTF_8).size <= MAX_BODY_BYTES
 
-    /**
-     * Whitespace as Python's str.isspace() knows it: the server's app/pipeline/dedupe.py lists
-     * the same characters, and both pass backend/tests/fixtures/body_normalise.json.
-     */
     private const val WHITESPACE =
-        " \t\n\r\u000b\u000c\u001c\u001d\u001e\u001f\u0085       " +
-            "          　"
-    /** The body for comparing two copies of one SMS: NFC, whitespace runs one space, trimmed. */
+        " \t\n\r\u000b\u000c\u001c\u001d\u001e\u001f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004" +
+            "\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+
+    /** NFC, whitespace runs collapsed to one space, trimmed (shared with backend/app/pipeline/dedupe.py). */
     fun normalBody(body: String): String {
         val text = java.text.Normalizer.normalize(body, java.text.Normalizer.Form.NFC)
         val out = StringBuilder(text.length)
@@ -105,17 +246,11 @@ object Wire {
         return out.toString().trim(' ')
     }
 
-    /** May a payment from this queue row be announced? Live, or a recent inbox row (D-142). */
     fun mayNotify(row: InboxRow, nowMs: Long): Boolean =
         row.notify && (row.origin == "live" || nowMs - row.receivedMs <= NOTIFY_MS)
 
-    /** Where a run starts reading the inbox: a little before the cursor, never before 0. */
     fun scanFrom(cursorMs: Long): Long = maxOf(0L, cursorMs - OVERLAP_MS)
 
-    /**
-     * One page of inbox rows (oldest first): up to [limit] rows, extended so that rows with the
-     * same date are never split between two pages (the next page reads "date > last date").
-     */
     fun page(rows: Sequence<InboxRow>, limit: Int = BATCH): List<InboxRow> {
         val out = ArrayList<InboxRow>()
         for (row in rows) {
@@ -127,19 +262,18 @@ object Wire {
 
     fun expired(hintMs: Long, nowMs: Long): Boolean = nowMs - hintMs > AWAIT_MS
 
-    /** The answer to an upload, as the queue acts on it (5B-2: what is kept, retried, dropped). */
     enum class Outcome(val code: String) {
-        STORED("ok"), // every row sent has its final answer (stored, duplicate, refused): clear them
-        REVOKED("revoked"), // the device was revoked on the server: keep the queue, "disconnected"
-        SIGNED_OUT("unauthorised"), // the token is unknown: keep the queue, "disconnected"
-        OFFLINE("offline"), // no answer at all (no network, a timeout): retry with backoff
-        SERVER("server_error"), // 5xx, 408, 429: retry with backoff
-        INVALID("invalid"), // 413 or 422: one row is malformed; send one by one, drop that one
-        REJECTED("rejected"), // another 4xx: keep the rows, retry with backoff
+        STORED("ok"),
+        REVOKED("revoked"),
+        SIGNED_OUT("unauthorised"),
+        OFFLINE("offline"),
+        SERVER("server_error"),
+        INVALID("invalid"),
+        REJECTED("rejected"),
     }
 
     fun outcome(status: Int, detail: String?): Outcome = when {
-        status == 200 -> Outcome.STORED
+        status == 200 || status == 201 -> Outcome.STORED
         status == 401 && detail == "device_revoked" -> Outcome.REVOKED
         status == 401 || status == 403 -> Outcome.SIGNED_OUT
         status <= 0 -> Outcome.OFFLINE
@@ -148,10 +282,8 @@ object Wire {
         else -> Outcome.REJECTED
     }
 
-    /** What the run does with a batch after an answer. */
     enum class Next { CLEAR, SPLIT, DROP_ONE, STOP, RETRY }
 
-    /** A row leaves the queue only with a final answer, or when the server refused it on its own. */
     fun next(outcome: Outcome, batchSize: Int): Next = when (outcome) {
         Outcome.STORED -> Next.CLEAR
         Outcome.INVALID -> if (batchSize > 1) Next.SPLIT else Next.DROP_ONE
@@ -159,14 +291,14 @@ object Wire {
         else -> Next.RETRY
     }
 
-    /** The answer's new_transactions (D-141); an older server has none. */
     fun newPayments(json: String?): List<NewPayment> {
         val root = json?.let { runCatching { MiniJson.parse(it) }.getOrNull() } as? Map<*, *> ?: return emptyList()
         val items = root["new_transactions"] as? List<*> ?: return emptyList()
         return items.mapNotNull { item ->
             val m = item as? Map<*, *> ?: return@mapNotNull null
+            val msgId = (m["device_msg_id"] as? String) ?: (m["client_event_hash"] as? String) ?: return@mapNotNull null
             NewPayment(
-                deviceMsgId = m["device_msg_id"] as? String ?: return@mapNotNull null,
+                deviceMsgId = msgId,
                 id = (m["id"] as? Number)?.toLong() ?: return@mapNotNull null,
                 direction = m["direction"] as? String ?: return@mapNotNull null,
                 amountPaise = (m["amount_paise"] as? Number)?.toLong() ?: return@mapNotNull null,
@@ -176,12 +308,11 @@ object Wire {
                 paidBackQuestion = m["paid_back_question"] == true,
                 category = m["category"] as? String,
                 timeUtc = m["time_utc"] as? String,
+                clientEventHash = m["client_event_hash"] as? String,
             )
         }
     }
 
-    /** 5G-A: the payment as the notification's tap hands it to the web app (JSON), so its sheet
-     *  and category list open from it at once; null without a time (an older server). */
     fun openItem(p: NewPayment): String? {
         val time = p.timeUtc ?: return null
         val parts = listOf(
@@ -197,7 +328,6 @@ object Wire {
         return parts.joinToString(",", "{", "}")
     }
 
-    /** "₹1,23,456" or "₹1,234.50": Indian grouping, paise only when not zero. */
     fun rupees(paise: Long): String {
         val whole = paise / 100
         val rest = (paise % 100).toInt()
@@ -209,7 +339,6 @@ object Wire {
         return "₹" + grouped + if (rest == 0) "" else ".%02d".format(rest)
     }
 
-    /** The notification's text (D-142). */
     fun notificationText(p: NewPayment): String {
         val name = p.name?.takeIf { it.isNotBlank() }
         return if (p.direction == "debit") {
@@ -221,11 +350,9 @@ object Wire {
         }
     }
 
-    /** The server's {"detail": "..."} when it is a plain string, else null. */
     fun detail(json: String?): String? =
         json?.let { Regex("\"detail\"\\s*:\\s*\"([^\"\\\\]*)\"").find(it)?.groupValues?.get(1) }
 
-    /** How many of an answer's messages were new: counts.stored. */
     fun storedCount(json: String?): Int =
         json?.let { Regex("\"stored\"\\s*:\\s*(\\d+)").find(it)?.groupValues?.get(1)?.toInt() } ?: 0
 }
@@ -237,7 +364,7 @@ object Gcm {
 
     fun seal(key: SecretKey, plain: ByteArray): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key) // the provider picks a fresh random IV
+        cipher.init(Cipher.ENCRYPT_MODE, key)
         val iv = cipher.iv
         require(iv.size == IV_BYTES) { "unexpected IV size" }
         return iv + cipher.doFinal(plain)
@@ -251,10 +378,7 @@ object Gcm {
     }
 }
 
-/**
- * A small JSON reader for the ingest answer (objects, arrays, strings, numbers, true, false,
- * null): Android's org.json is not there in JVM unit tests, and no package is added for this.
- */
+/** Small stdlib JSON parser usable in both Android runtime and JVM unit tests. */
 object MiniJson {
     fun parse(text: String): Any? = Reader(text).run { value().also { space(); require(at == s.length) { "trailing text" } } }
 
@@ -293,7 +417,7 @@ object MiniJson {
         }
 
         private fun str(): String {
-            at++ // the opening quote
+            at++
             val out = StringBuilder()
             while (true) {
                 require(at < s.length) { "open string" }
@@ -312,7 +436,7 @@ object MiniJson {
                                 out.append(s.substring(at, at + 4).toInt(16).toChar())
                                 at += 4
                             }
-                            else -> out.append(e) // \" \\ \/
+                            else -> out.append(e)
                         }
                     }
                     else -> out.append(c)

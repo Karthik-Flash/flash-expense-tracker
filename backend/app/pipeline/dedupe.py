@@ -1,34 +1,44 @@
-"""Dedupe rules as pure functions. See docs/data-model.md and DECISIONS D-046.
+"""Dedupe rules as pure functions (3-tier dedup: D-046, UpgradePhase 1).
 
-- Raw level: content_hash of sender core, body and received_at (epoch ms).
-  The source is excluded, so the same SMS arriving later by another route is
-  still a duplicate.
-- Transaction level (money results only): with a reference, the key is
-  ("ref", bank, direction, amount, reference), without the account so email
-  and statements can merge later; without one, or when the reference is a
-  mandate ID (hint "mandate_reference"), ("raw", content_hash). A generic
-  result without a reference (D-101) has ("gen", bank, direction, amount,
-  account, event minute), so the same alert arriving twice is one payment.
-  No fuzzy merging.
-- Fuzzy candidates are only recorded, never merged: Reconcile decides.
+- Raw level (legacy SMS backup / /ingest/sms): content_hash of sender core, body and
+  received_at (epoch ms).
+- Tier 1 (Transaction level, bank-agnostic canonical UTR): for any globally unique payment
+  reference (12-digit UPI/IMPS RRN or 16-22 char NEFT/RTGS UTR, never mandate IDs or short
+  card auth codes), key is ("utr", direction, amount_paise, utr_norm). Keeping `direction`
+  keeps self-transfer legs and same-account reversals separate for Reconcile while merging
+  SMS + push notification alerts for the same payment even when bank codes differ.
+- Tier 2 (Event-scoped key for ref-less transactions): structured on-device events use
+  ("evt", source, client_event_hash), eliminating same-minute ₹50 false merges.
+- Tier 3 (±2 h / same IST calendar day for date-only SMS cross-source notification <-> SMS
+  upgrade window): handled in store.py when exactly one compatible opposite-source
+  transaction exists; >1 records DuplicateCandidate.
 """
 
 import hashlib
 import re
 import unicodedata
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 from app.engine import ParsedMessage
+from app.engine.merchant import normalise_merchant
 from app.engine.parsers.generic import HINT as GENERIC
 
 SEP = "\x1f"  # unit separator: cannot occur in sender IDs, never ambiguous
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 CANDIDATE_WINDOW = timedelta(minutes=10)
+CROSS_SOURCE_WINDOW = timedelta(hours=2)
 CANDIDATE_RULE = "same_amount_10min"
+CROSS_SOURCE_CANDIDATE_RULE = "cross_source_2h"
 # Engine hint: the reference identifies a mandate, not one payment (it repeats
-# every month), so it must not merge charges. Such results use the raw key.
+# every month), so it must not merge charges.
 MANDATE_REFERENCE = "mandate_reference"
+
+_REF12 = re.compile(r"(?<!\d)\d{12}(?!\d)")
+_NEFT_UTR = re.compile(r"^[A-Za-z0-9]{16,22}$")
+_TOKEN = re.compile(r"[a-z0-9]{3,}")
+_PAYEE_STOP = frozenset({"bank", "upi", "imps", "neft", "india", "pvt", "ltd", "the", "and"})
 
 
 def _sha(*parts: object) -> str:
@@ -58,18 +68,64 @@ def normal_body(body: str) -> str:
     return _RUNS.sub(" ", unicodedata.normalize("NFC", body)).strip(" ")
 
 
-def transaction_key(parsed: ParsedMessage, raw_hash: str) -> str | None:
-    """Dedupe key, or None when the result creates no transaction."""
+def canonical_utr(reference: str | None, hints: Iterable[str] = ()) -> str | None:
+    """Globally unique canonical payment ref: 12-digit UPI/IMPS RRN or 16-22 char NEFT/RTGS UTR.
+    Returns None for mandate IDs and short bank/card auth codes."""
+    if not reference or MANDATE_REFERENCE in hints:
+        return None
+    trimmed = reference.strip()
+    found12 = _REF12.findall(trimmed)
+    if len(found12) == 1:
+        return found12[0]
+    if _NEFT_UTR.fullmatch(trimmed) and sum(c.isdigit() for c in trimmed) >= 6:
+        return trimmed.upper()
+    return None
+
+
+def utr_key(direction: str, amount_paise: int, utr_norm: str) -> str:
+    """Tier 1 bank-agnostic UTR key."""
+    return _sha("utr", direction, amount_paise, utr_norm)
+
+
+def event_key(parsed: ParsedMessage, source: str, client_event_hash: str) -> str | None:
+    """Dedupe key for an on-device parsed structured event (Tier 1 UTR, else Tier 2 evt)."""
     if not parsed.is_money or not parsed.amount_paise or parsed.amount_paise <= 0:
         return None
+    if utr := canonical_utr(parsed.reference, parsed.hints):
+        return utr_key(parsed.direction, parsed.amount_paise, utr)
+    return _sha("evt", source, client_event_hash)
+
+
+def transaction_key(parsed: ParsedMessage, raw_hash: str) -> str | None:
+    """Dedupe key for raw SMS / statement ingestion, or None when not money."""
+    if not parsed.is_money or not parsed.amount_paise or parsed.amount_paise <= 0:
+        return None
+    if utr := canonical_utr(parsed.reference, parsed.hints):
+        return utr_key(parsed.direction, parsed.amount_paise, utr)
     if parsed.reference and MANDATE_REFERENCE not in parsed.hints:
         return _sha("ref", parsed.bank, parsed.direction, parsed.amount_paise, parsed.reference)
-    if GENERIC in parsed.hints:
+    if GENERIC in parsed.hints and not parsed.time_inferred:
         minute = epoch_ms(parsed.txn_time_utc) // 60_000
         return _sha(
             "gen", parsed.bank, parsed.direction, parsed.amount_paise, parsed.account_last4, minute
         )
     return _sha("raw", raw_hash)
+
+
+def payees_compatible(a: str | None, b: str | None) -> bool:
+    """Tier 3 compatibility check for cross-source (SMS <-> notification) matching."""
+    a_clean, b_clean = (a or "").strip(), (b or "").strip()
+    if not a_clean or not b_clean:
+        return True
+    ma = normalise_merchant(a_clean, "upi")
+    mb = normalise_merchant(b_clean, "upi")
+    if ma.brand_id and ma.brand_id == mb.brand_id:
+        return True
+    if ma.merchant_key and ma.merchant_key == mb.merchant_key:
+        return True
+    ta = set(_TOKEN.findall(a_clean.casefold())) - _PAYEE_STOP
+    tb = set(_TOKEN.findall(b_clean.casefold())) - _PAYEE_STOP
+    return bool(ta and tb and (ta & tb))
 
 
 class TxnLike(Protocol):

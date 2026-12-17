@@ -59,6 +59,11 @@ CASES: dict[tuple[str, str], tuple[object, bool]] = {
     ("GET", "/api/v1/devices"): (None, True),
     ("DELETE", "/api/v1/devices/{device_id}"): (None, False),
     ("POST", "/api/v1/ingest/sms"): ({"messages": []}, False),  # a login token: never
+    ("POST", "/api/v1/ingest/transactions"): ({"events": []}, False),  # device token only
+    ("POST", "/api/v1/ingest/actions"): (
+        {"client_event_hash": "a" * 64, "action": "payback_yes"},
+        False,
+    ),  # device token only
     ("POST", "/api/v1/signup"): (
         {"email": "b@example.invalid", "password": "test-pass-1", "code": "AAAA-AAAA-AAAA"},
         False,
@@ -149,7 +154,7 @@ def test_b_reaches_nothing_of_a_on_any_route(client, db_engine, two_users) -> No
     ids = two_users
     found = routes()
     assert found == set(CASES), f"routes without a case: {sorted(found - set(CASES))}"
-    assert len(found) == 47
+    assert len(found) == 49
     before = a_view(client)
     b = bearer(token(SUB_B))
     for (method, template), (body, own) in sorted(CASES.items()):

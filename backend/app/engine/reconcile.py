@@ -71,7 +71,7 @@ from datetime import UTC, datetime, timedelta, timezone
 
 from app.engine.merchant import MERCHANT_VERSION, Merchant, channel_for, normalise_merchant, parts
 
-RECONCILE_VERSION = "reconcile-1.7.1"
+RECONCILE_VERSION = "reconcile-1.8.0"
 VERSIONS = {"merchant": MERCHANT_VERSION, "reconcile": RECONCILE_VERSION}
 
 ROLES = (
@@ -125,6 +125,9 @@ RULES = (
     "CR_unsure",
     "CR_no_text",
     "CR_own_account",
+    "CR_reversal_unmatched",
+    "RF_same_utr",
+    "RF_same_amount",
     "DB_no_counterparty",
     "DB_spend",
 )
@@ -135,6 +138,7 @@ LINK_RULES = (
     "DUP_legacy",
     "ST_reference",
     "ST_pair",
+    "RF_same_utr",
     "RF_same_amount",
     "RF_partial",
     "FD_pair",
@@ -149,6 +153,7 @@ LINK_REASONS = (
     "same_reference",  # ST_reference, linked
     "names_partner_account",  # ST_pair, linked
     "no_own_text",  # ST_pair, neither leg names the other's account
+    "same_utr_same_account",  # RF_same_utr, auto-reversal/refund on the same account
     "same_merchant",  # RF_same_amount, linked
     "different_merchant",  # RF_same_amount
     "partial",  # RF_partial
@@ -636,6 +641,10 @@ def _default(
     if t.direction == "debit":
         no_payee = "R0_no_text" in merchant.reasons  # an ATM withdrawal is R0_atm
         return "spend", "DB_no_counterparty" if no_payee else "DB_spend", "engine"
+    if "reversal" in t.hints:
+        # Card/payment reversal (e.g. HDFC H10): never lowers Spent until reconciled to an
+        # earlier debit in _refunds() or confirmed by the owner.
+        return "uncertain", "CR_reversal_unmatched", "engine"
     if isinstance(own, Party) and own.kind == "unsure" and not own.income:
         own = None  # named or joined by the owner, no role answer: the merchant decides
     if isinstance(own, Party):
@@ -889,16 +898,46 @@ def _fd_pairs(run: _Run, rows: list[Txn]) -> None:
 
 
 def _refunds(run: _Run, rows: list[Txn]) -> None:
-    """Design B4. A link never changes a total: a refund is role refund, linked or not."""
+    """Design B4 + reconcile-1.8.0:
+    - RF_same_utr: credit & earlier debit on the SAME (bank, account_last4) sharing the same
+      canonical 12-digit UTR within 24 h (same amount) -> auto-linked refund (distinct from
+      ST_reference, which links two DIFFERENT own accounts).
+    - RF_same_amount: explicit refunds and reversal credits ("reversal" hint, e.g. HDFC H10)
+      matched to an earlier purchase on the same card/account within 30 days. An unmatched
+      reversal stays uncertain so it never blindly subtracts from Spent.
+    """
     live = [t for t in rows if t.id not in run.duplicate_of and t.account_last4]
-    refunds = [t for t in live if t.direction == "credit" and run.role(t.id) == "refund"]
     purchases = [t for t in live if t.direction == "debit" and run.role(t.id) in DEBIT_ONLY]
+    credits = [
+        t
+        for t in live
+        if t.direction == "credit" and (run.role(t.id) == "refund" or run.unexplained(t.id))
+    ]
+    by_utr: dict[Pair, tuple[str, str]] = {}
+    for c, p in _close_pairs(
+        credits, purchases, lambda t: (t.bank, t.account_last4, t.amount_paise), TRANSFER_WINDOW
+    ):
+        if p.txn_time_utc > c.txn_time_utc:
+            continue
+        ref_c, ref_p = upi_reference(c.reference), upi_reference(p.reference)
+        if ref_c and ref_c == ref_p:
+            by_utr[_pair(c, p)] = ("linked", "same_utr_same_account")
+    _emit(run, "refund", "RF_same_utr", by_utr)
+    utr_placed = {i for pair in by_utr for i in pair}
+
+    refunds = [
+        t
+        for t in live
+        if t.direction == "credit"
+        and t.id not in utr_placed
+        and (run.role(t.id) == "refund" or ("reversal" in t.hints and run.unexplained(t.id)))
+    ]
     full: dict[Pair, tuple[str, str]] = {}
     partial: dict[Pair, tuple[str, str]] = {}
     for r, p in _close_pairs(
         refunds, purchases, lambda t: (t.bank, t.account_last4), REFUND_WINDOW
     ):
-        if p.txn_time_utc > r.txn_time_utc:
+        if p.txn_time_utc > r.txn_time_utc or p.id in utr_placed:
             continue
         key = run.merchants[r.id].merchant_key
         same_merchant = key is not None and key == run.merchants[p.id].merchant_key
@@ -931,5 +970,6 @@ def _refunds(run: _Run, rows: list[Txn]) -> None:
         refunded[purchase.id] += refund.amount_paise
         if refunded[purchase.id] > purchase.amount_paise:
             raise ValueError("owner link decisions: refunds add up to more than the purchase")
-        if run.role(refund.id) != "refund":  # the owner linked a plain credit as a refund
-            run.put(refund.id, ("refund", "OWNER_link", "owner"))
+        if run.role(refund.id) != "refund":  # reversal/same-UTR/owner-linked credit -> refund
+            rule = "OWNER_link" if link.decided_by == "owner" else link.rule
+            run.put(refund.id, ("refund", rule, link.decided_by))

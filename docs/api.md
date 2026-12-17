@@ -426,3 +426,24 @@ import or the phone; the Bank SMS sheet starts a first scan a day before it).
 - Snapshot: `todo.left` (`[{person_id, category, sender}]`) for "Ask again" in a payment's
   sheet; `profile.settings.count_investments_in_spent` is `true` unless the owner turned it
   off.
+
+
+---
+
+## Structured On-Device Ingest & Quick Actions (UpgradePhase 1 & 1.1, D-159, D-161)
+
+Both endpoints accept **only** the ingest-only device bearer token (`Authorization: Bearer <device_token>`), rejecting user JWTs and revoked devices with `401`, and are covered by the 49-route two-user isolation test (`test_isolation.py`).
+
+### `POST /api/v1/ingest/transactions`
+
+Ingests up to 500 on-device parsed transactions (`{"events": [...]}`). Uses `extra="forbid"`, so any raw SMS `"body"` field is rejected with `422`.
+
+Each event carries: `client_event_hash`, `source` (`"sms" | "notification" | "manual"`), `origin` (`"live" | "inbox"`), `bank`, `template_id`, `parser_version`, `type` (`"debit" | "credit" | "refund"`), `direction` (`"debit" | "credit"`), `amount_paise` (> 0), `currency` (`"INR"`), `account_last4`, `channel`, `counterparty_raw`, `reference`, `utr_norm`, `balance_paise`, `txn_time_utc`, `time_inferred`, `received_at_utc`, `hints`, and optional `quick_action` (`"payback_yes" | "payback_no"`).
+
+Applies 3-tier deduplication (D-160), applies any attached `quick_action` atomically on credits (`owner_roles` with `scope="one"`), bumps `data_versions`, and returns `{"results": [...], "counts": {"stored", "merged", "duplicate"}, "new_transactions": [...]}`.
+
+### `POST /api/v1/ingest/actions`
+
+Applies a one-tap notification answer (`{"client_event_hash": "...", "action": "payback_yes" | "payback_no"}`) after the event was already uploaded. Requires `Authorization: Bearer <device_token>` and supports `Idempotency-Key` (`client_ops`). Looks up `ingest_events` scoped strictly to `device.owner_id` (returning `404` for unknown or another user's hash), writes `owner_roles` (`payback` or `ignored`, `scope="one"`), marks recompute, and bumps `data_versions`.
+
+*(Legacy `POST /api/v1/ingest/sms` remains active and backward-compatible for older APKs until verified on device.)*

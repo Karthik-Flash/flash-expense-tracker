@@ -245,14 +245,15 @@ export function PrivacySheet({ onClose }: { onClose: () => void }) {
     <Sheet title="What Flash stores" onClose={onClose}>
       <div className="space-y-3 px-4 py-4 text-sm">
         <ul className="list-disc space-y-2 pl-5">
-          <li>Only your banks' SMS: payments, refunds and transfers. Never one-time passwords, never promotions, never anyone's personal messages.</li>
-          <li>Your answers: names, categories, labels and who sent you money.</li>
+          <li><strong>Bank SMS parsing runs 100% on your phone.</strong> Raw SMS text never leaves your device and is never stored on our servers.</li>
+          <li>Only extracted payment details are synced to your account: amount, time, direction, bank, last 4 digits, payee, and payment reference. Never OTPs, promotions, or personal messages.</li>
+          <li>Your answers: names, categories, labels, one-tap "Paid back" replies, and who sent you money.</li>
           <li>Your email, to sign in. Your password is kept by the sign-in service, not by Flash.</li>
-          <li>It is stored on servers in Singapore (Supabase), and only you can see it.</li>
+          <li>Your data is stored on servers in Singapore (Supabase), and only you can see it.</li>
           <li>It is never shared or sold. Flash does not lend money or score your credit.</li>
           <li>You can delete everything at any time: Settings, Delete my account.</li>
         </ul>
-        <p className="text-xs text-muted">The Android app reads SMS on your phone and sends only the bank ones. Nothing else leaves the phone.</p>
+        <p className="text-xs text-muted">The Android app parses bank SMS locally on your device and uploads only structured transaction fields. Raw SMS text never leaves the phone.</p>
       </div>
     </Sheet>
   )
@@ -285,7 +286,7 @@ export function WelcomeSheet({ onClose }: { onClose: () => void }) {
     isNativeApp()
       ? {
           title: 'Read my bank SMS',
-          text: 'Flash reads only your banks\' SMS on this phone and sends them to your account.',
+          text: 'Flash parses only your banks\' SMS locally on this phone — raw message text never leaves your device.',
           action: <Button kind="primary" onClick={() => { done(); replace({ sheet: 'sms' }) }}>Read my bank SMS</Button>,
         }
       : {

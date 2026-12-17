@@ -295,7 +295,7 @@ BAD_FILES = [
     (mutate(setitem("parties.0.kind", "wallet")), [r"parties\[0\]\.kind: must be one of person"]),
     (
         mutate(setitem("accounts.0.bank", "HDFC BANK")),
-        [r"accounts\[0\]\.bank: must be one of AXIS, HDFC"],
+        [r"accounts\[0\]\.bank: must be one of .*HDFC"],
     ),
     (
         mutate(setitem("accounts.3.last4", ["0009"])),

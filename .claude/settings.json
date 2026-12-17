@@ -29,6 +29,7 @@
       "Read(./frontend/**/*.xml)",
       "Read(./infra/**/*.xml)",
       "Read(./scripts/**/*.xml)",
+      "Read(./shared/**/*.xml)",
       "Read(~/**/*.xml)"
     ]
   }

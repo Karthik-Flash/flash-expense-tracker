@@ -67,6 +67,12 @@ class BankSenders(private val banks: Map<String, String>, private val notBanks: 
         return banks[core]?.takeIf { it !in notBanks }
     }
 
+    /** Bank code for a normalised core, including registered non-bank apps (for parser parity). */
+    fun bankOfOrAll(core: String): String? =
+        if (core.isNotEmpty() && core.all { it.isLetterOrDigit() }) banks[core] else null
+
+    fun isNotBank(bank: String): Boolean = bank in notBanks
+
     /** May this message leave the phone? Only a bank's, never promotional or an OTP. */
     fun accepts(address: String, body: String): Boolean =
         bankOf(address) != null &&

@@ -42,6 +42,7 @@ DEVICE_TABLES = {"devices"}  # 0014: phones that upload bank SMS (D-122)
 USER_TABLES = {"app_users", "invites", "auth_deletions"}  # 0015: several users (D-128, D-129)
 SETTING_TABLES = {"owner_settings"}  # 0016: "Count investments in Spent" (D-136)
 VERSION_TABLES = {"data_versions"}  # 0017: the snapshot's data version (D-140)
+INGEST_TABLES = {"ingest_events"}  # 0020: structured on-device events (zero raw SMS)
 NEW_TABLES = (
     PIPELINE_TABLES
     | OWNER_TABLES
@@ -55,9 +56,10 @@ NEW_TABLES = (
     | USER_TABLES
     | SETTING_TABLES
     | VERSION_TABLES
+    | INGEST_TABLES
 )  # every app table but heartbeat
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
-NEWER_COLUMNS = {"origin"}  # Phase 2 tables' columns added later (0017: raw_messages.origin)
+NEWER_COLUMNS = {"origin", "utr_norm"}  # Phase 2 tables' columns added later (0017, 0020)
 BACKEND = Path(__file__).resolve().parent.parent
 
 
@@ -105,6 +107,10 @@ def test_upgrade_check_downgrade_upgrade(url: str) -> None:
     def columns(table: str) -> set[str]:
         return {c["name"] for c in inspect(create_engine(url)).get_columns(table)}
 
+    command.downgrade(cfg, "0019")
+    assert "ingest_events" not in tables(url) and "utr_norm" not in columns("transactions")
+    command.upgrade(cfg, "head")
+    assert "ingest_events" in tables(url) and "utr_norm" in columns("transactions")
     command.downgrade(cfg, "0018")  # one step at a time: each downgrade works alone
     assert "category_left_at" not in columns("parties") and "scope" in columns("owner_roles")
     command.upgrade(cfg, "head")

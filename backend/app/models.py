@@ -65,6 +65,7 @@ def _in(column: str, values: tuple[str, ...]) -> str:
 
 BATCH_STATUSES = ("running", "done", "failed")
 SOURCES = ("sms_backup", "manual", "statement", "live_sms", "gmail")
+INGEST_SOURCES = ("sms", "notification", "manual")
 PARSE_STATUSES = ("parsed", "unknown")
 TXN_STATUSES = ("active", "superseded")
 CANDIDATE_STATUSES = ("open", "confirmed", "dismissed")
@@ -207,6 +208,7 @@ class Transaction(Base):
         CheckConstraint(_in("direction", ("debit", "credit")), name="ck_txn_direction"),
         # Fuzzy duplicate-candidate lookup
         Index("ix_txn_candidate", "owner_id", "bank", "direction", "amount_paise"),
+        Index("ix_txn_owner_utr", "owner_id", "utr_norm"),
     )
 
     id: Mapped[int] = mapped_column(BigId, primary_key=True)
@@ -220,6 +222,7 @@ class Transaction(Base):
     channel: Mapped[str | None] = mapped_column(String(20))
     counterparty_raw: Mapped[str | None] = mapped_column(Text)
     reference: Mapped[str | None] = mapped_column(Text)
+    utr_norm: Mapped[str | None] = mapped_column(String(32))
     balance_paise: Mapped[int | None] = mapped_column(BigInteger)
     txn_time_utc: Mapped[datetime] = mapped_column(UtcDateTime, index=True)
     time_inferred: Mapped[bool] = mapped_column(Boolean)
@@ -242,6 +245,26 @@ class TransactionSource(Base):
     transaction_id: Mapped[int] = mapped_column(ForeignKey("transactions.id"), index=True)
     raw_message_id: Mapped[int] = mapped_column(ForeignKey("raw_messages.id"))
     parse_result_id: Mapped[int] = mapped_column(ForeignKey("parse_results.id"))
+
+
+class IngestEvent(Base):
+    """On-device parsed structured event (zero raw SMS body stored on the server)."""
+
+    __tablename__ = "ingest_events"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "client_event_hash", name="uq_ingest_event_owner_hash"),
+        CheckConstraint(_in("source", INGEST_SOURCES), name="ck_ingest_event_source"),
+    )
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column(Uuid, index=True)
+    client_event_hash: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(20))
+    origin: Mapped[str | None] = mapped_column(String(10))
+    parser_version: Mapped[str] = mapped_column(String(32))
+    received_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    transaction_id: Mapped[int | None] = mapped_column(ForeignKey("transactions.id"), index=True)
+    created_at: Mapped[datetime] = _created()
 
 
 class DuplicateCandidate(Base):

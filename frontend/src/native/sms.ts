@@ -6,6 +6,7 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 import { useSyncExternalStore } from 'react'
 
 import type { Api } from '../api/client.ts'
+import type { Snapshot } from '../api/types.ts'
 import type { OpenItem } from '../provisional.ts'
 import { NOT_NATIVE, periodStart, type Period, type SmsStatus } from './smsState.ts'
 
@@ -35,6 +36,10 @@ export interface FlashSms {
    *  back, with its predictive animation), and leaving the app when it had not after all. */
   setBackHandled?(options: { handled: boolean }): Promise<void>
   leave?(): Promise<void>
+  /** UpgradePhase 1.1: sync learned merchant/VPA names and categories for instant offline alerts. */
+  syncMerchantCache?(options: {
+    entries: { key: string; name: string; category?: string; categoryName?: string }[]
+  }): Promise<{ cached: number }>
   addListener(event: 'uploaded', listener: (e: { stored: number }) => void): Promise<PluginListenerHandle>
   addListener(event: 'open', listener: (e: OpenAt) => void): Promise<PluginListenerHandle>
   addListener(event: 'back', listener: () => void): Promise<PluginListenerHandle>
@@ -167,6 +172,40 @@ export async function diagnostics(): Promise<string> {
 export async function shareFile(name: string, mime: string, base64: string): Promise<boolean> {
   if (!plugin) return false
   return (await plugin.shareFile({ name, mime, base64 })).shared
+}
+
+/** UpgradePhase 1.1: push compact learned merchant/VPA -> (name, category) map to Android SQLite. */
+export async function syncMerchantCacheFromSnapshot(snapshot: Snapshot): Promise<void> {
+  if (!plugin?.syncMerchantCache) return
+  const map = new Map<string, { key: string; name: string; category?: string; categoryName?: string }>()
+  for (const t of snapshot.transactions) {
+    if (!t.display_name) continue
+    const key = t.display_name.trim().toLowerCase()
+    if (!key || map.has(key)) continue
+    map.set(key, {
+      key,
+      name: t.display_name,
+      category: t.category !== 'uncategorised' ? t.category : undefined,
+      categoryName: t.category !== 'uncategorised' ? t.category_name : undefined,
+    })
+  }
+  for (const p of snapshot.people ?? []) {
+    const personName = (p.name ?? '').trim()
+    if (!personName) continue
+    for (const id of p.identifiers) {
+      const raw = id.name?.trim().toLowerCase()
+      if (!raw) continue
+      const existing = map.get(raw)
+      map.set(raw, {
+        key: raw,
+        name: personName,
+        category: existing?.category,
+        categoryName: existing?.categoryName,
+      })
+    }
+  }
+  const entries = [...map.values()].slice(0, 500)
+  await plugin.syncMerchantCache({ entries }).catch(() => {})
 }
 
 /** Sign-out (D-122; 5B-2, D-143): revoke this phone on the server (best effort, 5 s), then

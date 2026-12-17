@@ -5,9 +5,8 @@ apply plugin: 'com.android.application'
 def flashVersionCode = (project.findProperty('flashVersionCode') ?: '1') as int
 def flashVersionName = (project.findProperty('flashVersionName') ?: '0.1.0') as String
 
-// One list of bank senders for the server and the phone (D-123): the server's folder
-// backend/app/engine/shared/ (bank_senders.json only) is an assets folder of the APK.
-def sharedAssets = rootProject.file('../../backend/app/engine/shared').absolutePath
+// Single-source-of-truth rules live in shared/rules/ and are synced by scripts/sync_rules.py
+// into mobile/android/app/src/main/assets/rules/ (bank_senders.json, templates_v1.json).
 
 android {
     namespace = "app.flashexpense.android"
@@ -35,12 +34,6 @@ android {
             // Kotlin unit tests read the shared fixtures in backend/tests/fixtures.
             systemProperty 'flash.repo', rootProject.file('../..').absolutePath
         }
-    }
-}
-
-androidComponents {
-    onVariants(selector().all()) { variant ->
-        variant.sources.assets?.addStaticSourceDirectory(sharedAssets)
     }
 }
 

@@ -18,6 +18,12 @@ MESSAGES = [
         "date_utc": "2026-01-05T07:00:00+00:00",
         "body": "Paid Rs.44\nTo TEST SECRET STORE\nOn 05/01/26\nRef 000000000009",
     },
+    # Unparseable HDFC message (no completed verb): stays generic_unsure and prints shape only.
+    {
+        "sender": "HDFCBN",
+        "date_utc": "2026-01-05T07:30:00+00:00",
+        "body": "Update Rs.55\nTo TEST SECRET STORE\nOn 05/01/26\nRef 000000000010",
+    },
     # A known sender no parser reads (an app; banks without a parser have the generic one).
     {"sender": "PHONPE", "date_utc": "2026-01-05T08:00:00+00:00", "body": "Rs 77 debited"},
 ]
@@ -29,10 +35,10 @@ def test_coverage_prints_counts_and_unknown_shapes_only(tmp_path: Path, capsys) 
     assert pc.main(["--input", str(src)]) == 0
     out = capsys.readouterr().out
 
-    assert "Messages: 3  parsed: 1  is_money: 1" in out
-    assert re.search(r"HDFC H01\s+1", out)
-    assert re.search(r"no_template\s+1", out) and re.search(r"no_parser_for_bank\s+1", out)
+    assert "Messages: 4  parsed: 2  is_money: 2" in out
+    assert re.search(r"HDFC H01\s+1", out) and re.search(r"HDFC GEN\s+1", out)
+    assert re.search(r"generic_unsure\s+1", out) and re.search(r"no_parser_for_bank\s+1", out)
     # The unknown HDFC message appears only as its shape; values never print.
-    assert "Paid {AMOUNT}" in out and "To {PARTY}" in out and "Ref {REF}" in out
-    for value in ("SECRET", "Rs.44", "000000000009", "Rs 77"):
+    assert "Update {AMOUNT}" in out and "To {PARTY}" in out and "Ref {REF}" in out
+    for value in ("SECRET", "Rs.44", "Rs.55", "000000000009", "000000000010", "Rs 77"):
         assert value not in out
