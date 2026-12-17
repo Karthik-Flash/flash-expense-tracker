@@ -199,6 +199,74 @@ function Painted({ path }: { path: BootPath }) {
   return null
 }
 
+/** Returns true when the touch target lives inside a horizontally scrollable strip or form control. */
+function inHorizontalScroller(target: EventTarget | null): boolean {
+  let el = target instanceof Element ? target : null
+  while (el && el !== document.body) {
+    const tag = el.tagName
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+    if (el.scrollWidth > el.clientWidth + 2) {
+      const ox = getComputedStyle(el).overflowX
+      if (ox === 'auto' || ox === 'scroll') return true
+    }
+    el = el.parentElement
+  }
+  return false
+}
+
+/** Reliable window-level swipe-left gesture across all tabs (Home, Transactions, Insights,
+ *  To-do, Labels) while staying strictly >28 px clear of Android's system gesture edges so
+ *  Android 15/16 Predictive Back remains intact (D-168, D-172). */
+function useSwipeOpenDrawer(enabled: boolean, openDrawer: () => void) {
+  useEffect(() => {
+    if (!enabled) return
+    let g: { sx: number; sy: number; lx: number; ly: number; at: number } | null = null
+    const down = (e: TouchEvent) => {
+      if (e.touches.length !== 1 || inHorizontalScroller(e.target)) {
+        g = null
+        return
+      }
+      const t = e.touches[0]
+      const w = window.innerWidth
+      if (!t || t.clientX <= 28 || t.clientX >= w - 28) {
+        g = null
+        return
+      }
+      g = { sx: t.clientX, sy: t.clientY, lx: t.clientX, ly: t.clientY, at: Date.now() }
+    }
+    const move = (e: TouchEvent) => {
+      if (!g) return
+      const t = e.touches[0]
+      if (!t) return
+      g.lx = t.clientX
+      g.ly = t.clientY
+    }
+    const end = (e: TouchEvent) => {
+      const s = g
+      g = null
+      if (!s) return
+      const t = e.changedTouches[0]
+      const lx = t ? t.clientX : s.lx
+      const ly = t ? t.clientY : s.ly
+      const dx = lx - s.sx
+      const dy = ly - s.sy
+      if (dx <= -48 && Math.abs(dx) > Math.abs(dy) * 1.25 && Date.now() - s.at < 750) {
+        openDrawer()
+      }
+    }
+    window.addEventListener('touchstart', down, { passive: true })
+    window.addEventListener('touchmove', move, { passive: true })
+    window.addEventListener('touchend', end, { passive: true })
+    window.addEventListener('touchcancel', end, { passive: true })
+    return () => {
+      window.removeEventListener('touchstart', down)
+      window.removeEventListener('touchmove', move)
+      window.removeEventListener('touchend', end)
+      window.removeEventListener('touchcancel', end)
+    }
+  }, [enabled, openDrawer])
+}
+
 function Shell({
   view,
   drawerOpen,
@@ -216,7 +284,6 @@ function Shell({
   const { local } = useData()
   const auth = useAuth()
   const user = auth.status === 'in' ? auth.user : null
-  const swipeStart = useRef<{ x: number; y: number } | null>(null)
   // The first run (5C, D-132): an account with no data, once per login on this device.
   const due = !DEMO && load.status === 'ready' && welcomeDue(load.data, user)
   useEffect(() => {
@@ -230,32 +297,12 @@ function Shell({
   }, [load])
   const path: BootPath | null = load.status === 'ready' ? (local ? 'local copy' : 'online') : load.status === 'error' ? 'error screen' : null
   const modalOpen = Boolean(view.sheet || view.txn !== null || view.person || drawerOpen)
+  useSwipeOpenDrawer(!modalOpen, openDrawer)
   const showFab =
     !modalOpen &&
     ((view.tab === 'home' && view.path.length === 0) || (view.tab === 'transactions' && !view.who))
   return (
-    <div
-      className="mx-auto w-full max-w-[480px] flex-1 pb-[calc(5rem+env(safe-area-inset-bottom))]"
-      onTouchStart={(e) => {
-        if (modalOpen) return
-        const t = e.touches[0]
-        if (!t) return
-        // Stay clear of Android's outer ~28px system gesture edge so Predictive Back stays intact.
-        const w = window.innerWidth
-        if (t.clientX <= 28 || t.clientX >= w - 28) return
-        swipeStart.current = { x: t.clientX, y: t.clientY }
-      }}
-      onTouchEnd={(e) => {
-        const s = swipeStart.current
-        swipeStart.current = null
-        if (!s || modalOpen) return
-        const t = e.changedTouches[0]
-        if (!t) return
-        const dx = t.clientX - s.x
-        const dy = t.clientY - s.y
-        if (dx <= -64 && Math.abs(dx) > Math.abs(dy) * 1.5) openDrawer()
-      }}
-    >
+    <div className="mx-auto w-full max-w-[480px] flex-1 pb-[calc(5rem+env(safe-area-inset-bottom))]">
       {/* 5B-2: the session ended and could not be renewed. Never stale data without saying so. */}
       {auth.status === 'in' && auth.signIn && (
         <div className="mx-4 mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg border border-line bg-surface px-3 py-2 text-sm" role="alert">
