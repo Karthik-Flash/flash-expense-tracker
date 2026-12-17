@@ -8,6 +8,8 @@ export interface AppState {
   /** The adapter. Reads come from the snapshot (data/store.ts), writes from the outbox. */
   api: Api
   signOut: () => void
+  /** Open the right-side slide-out drawer (UpgradePhase 2.1). */
+  openDrawer: () => void
 }
 
 export const AppContext = createContext<AppState | null>(null)

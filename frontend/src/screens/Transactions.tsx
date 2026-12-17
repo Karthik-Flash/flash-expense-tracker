@@ -4,7 +4,7 @@ import type { CreditAnswer, Sender, Txn } from '../api/types.ts'
 import { actions, creditMark, deletedTxnIds, discard, enqueue, isStuck, markFor, markText, pendingManualTxns, personMark, retry, senderMark, shownName, STUCK_MS, timing, undo, useOutbox, waitingLabels, type Op } from '../data/outbox.ts'
 import { OpSheet } from './Sync.tsx'
 import { usePeople, useSnapshot } from '../data/store.ts'
-import { currentMonth, dayKey, dayLabel, fullLabel } from '../lib/dates.ts'
+import { currentMonth, dayKey, dayLabel, fullLabel, txnClockTime } from '../lib/dates.ts'
 import { provisionalTxn, takeCategoryOpen } from '../provisional.ts'
 import { useNav } from '../state.tsx'
 import { Button, CategoryTile, Empty, Freshness, Icon, Loaded, Money, MonthSwitcher, RowButton, Section, Sheet } from '../ui.tsx'
@@ -12,7 +12,7 @@ import { asksPaidBack, countsInSpent, inCategory, investmentTag, labelName, left
 import { isCredit, nameOf, roleText, subtitle } from './common.ts'
 
 export function Transactions() {
-  const { view, month, replace, open } = useNav()
+  const { view, month, replace } = useNav()
   const [load, retry] = useSnapshot()
   const cats = load.status === 'ready' ? load.data.categories : []
   const labels = load.status === 'ready' ? load.data.labels : []
@@ -33,19 +33,7 @@ export function Transactions() {
             <button type="button" className="min-h-11 shrink-0 px-1 text-sm text-accent" onClick={() => replace({ who: null })}>Show all</button>
           </div>
         ) : (
-          <div className="flex items-center justify-between pr-4">
-            <div className="min-w-0 flex-1">
-              <MonthSwitcher month={month} setMonth={(m) => replace({ month: m })} latest={currentMonth()} />
-            </div>
-            <button
-              type="button"
-              onClick={() => open({ sheet: 'add' })}
-              aria-label="Add manual payment"
-              className="flex min-h-11 shrink-0 items-center rounded-lg border border-line bg-surface px-3 text-sm font-medium text-accent"
-            >
-              + Add
-            </button>
-          </div>
+          <MonthSwitcher month={month} setMonth={(m) => replace({ month: m })} latest={currentMonth()} />
         )}
         <Freshness />
       </div>
@@ -159,14 +147,16 @@ export function TxnList({ txns, title, empty = 'No transactions.' }: { txns: Txn
             const shown = mark.category ? { ...t, category: mark.category.slug ?? t.category, category_name: mark.category.choice } : t
             const label = mark.label ? (mark.label.choice === 'No label' ? '' : mark.label.choice) : t.label?.name
             const note = pendingCreate ? markText(pendingCreate) : [mark.category, mark.label, mark.counted, mark.failed].map((m) => m && markText(m)).find(Boolean)
+            const clock = txnClockTime(t.time_utc, { timeInferred: t.time_inferred, statement: t.statement })
             return (
             <RowButton key={t.id} onClick={() => { if (t.id > 0) open({ txn: t.id }) }}>
               <CategoryTile slug={shown.category} />
               <span className="min-w-[min(6rem,35vw)] flex-1">
                 <span className="block wrap-break-word">{nameOf(t)}</span>
-                <span className="block text-xs wrap-break-word text-muted">
+                <span className="block text-xs wrap-break-word text-muted tabular-nums">
                   {t.identifier && `${t.identifier} · `}
                   {title && `${dayLabel(t.time_utc)} · `}
+                  {clock && `${clock} · `}
                   {subtitle(shown)}
                   {investmentTag(t) && ` · ${investmentTag(t)}`}
                   {label && ` · ${label}`}

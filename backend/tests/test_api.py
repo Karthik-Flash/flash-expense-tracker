@@ -257,9 +257,10 @@ def test_transactions_pages_filters_and_never_shows_message_text(client, data, d
     times = [(t["time_utc"], t["id"]) for t in items]
     assert times == sorted(times, reverse=True)
     assert set(items[0]) == {
-        "id", "time_utc", "amount_paise", "direction", "display_name", "identifier",
-        "person_id", "role", "role_basis", "category", "category_name", "category_basis", "label",
-        "generic", "check", "statement", "manual", "category_guessed", "investment",
+        "id", "time_utc", "time_inferred", "amount_paise", "direction", "display_name",
+        "identifier", "person_id", "role", "role_basis", "category", "category_name",
+        "category_basis", "label", "generic", "check", "statement", "manual",
+        "category_guessed", "investment",
     }  # fmt: skip
     for t in items[:5]:  # one transaction by id: the same item
         assert get(client, f"/api/v1/transactions/{t['id']}").json() == t

@@ -13,6 +13,7 @@ import {
   shiftMonth,
   timeLabel,
   today,
+  txnClockTime,
 } from './dates.ts'
 
 test('IST day changes at 18:30 UTC', () => {
@@ -53,4 +54,13 @@ test('one set of formats (D-113): day, moment, full, month', () => {
   assert.equal(monthLabel('2026-11'), 'Nov 2026')
   assert.equal(istTime(null), '–')
   assert.equal(istTime(Date.parse('2026-11-16T18:30:00Z')), 'Tue 17 Nov, 00:00') // IST midnight
+})
+
+test('txnClockTime shows IST clock time and omits bogus 00:00 placeholders', () => {
+  assert.equal(txnClockTime('2026-12-17T15:20:00Z', { timeInferred: false }), '20:50')
+  assert.equal(txnClockTime('2026-12-17T15:20:00Z', { timeInferred: true }), '20:50')
+  assert.equal(txnClockTime('2026-11-16T18:30:00Z', { timeInferred: false }), '00:00') // genuine midnight txn
+  assert.equal(txnClockTime('2026-11-16T18:30:00Z', { timeInferred: true }), '') // date-only midnight placeholder
+  assert.equal(txnClockTime('2026-11-16T18:30:00Z'), '') // unknown inferred midnight omitted
+  assert.equal(txnClockTime('2026-12-17T15:20:00Z', { statement: true }), '') // bank statement row
 })
