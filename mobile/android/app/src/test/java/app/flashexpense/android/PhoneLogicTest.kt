@@ -108,4 +108,42 @@ class PhoneLogicTest {
         assertEquals("uncategorised", bare["category"])
         assertEquals("uncertain", bare["role"])
     }
+
+    @Test
+    fun instantNotificationDecidesPaidBackPromptAndNameCleanly() {
+        val base = QueuedEvent(
+            clientEventHash = "c".repeat(64),
+            bank = "HDFC",
+            templateId = "H02",
+            parserVersion = "hdfc-1.3.0",
+            type = "credit",
+            direction = "credit",
+            amountPaise = 50_000L,
+            accountLast4 = "0001",
+            channel = "upi",
+            counterpartyRaw = "test.friend@okaxis",
+            reference = "612300000099",
+            utrNorm = "612300000099",
+            balancePaise = null,
+            txnTimeUtc = "2026-03-10T06:00:00Z",
+            timeInferred = true,
+            receivedAtUtc = "2026-03-10T06:00:00Z",
+            receivedMs = now,
+        )
+        assertTrue(Notify.shouldAskPaidBack(base))
+        assertFalse(Notify.shouldAskPaidBack(base.copy(direction = "debit", type = "debit")))
+        assertFalse(Notify.shouldAskPaidBack(base.copy(type = "refund")))
+        assertFalse(Notify.shouldAskPaidBack(base.copy(hints = listOf("card_bill_payment"))))
+        assertFalse(Notify.shouldAskPaidBack(base.copy(hints = listOf("reversal"))))
+        assertFalse(Notify.shouldAskPaidBack(base.copy(channel = "fd")))
+
+        val cached = CachedMerchant("vpa:test.friend@okaxis", "Rahul V", "people", "People")
+        assertEquals("Rahul V", Notify.instantDisplayName("test.friend@okaxis", cached))
+        assertEquals("test.friend@okaxis", Notify.instantDisplayName("TEST.FRIEND@OKAXIS", null))
+        assertEquals("Test Cafe", Notify.instantDisplayName("TEST CAFE", null))
+
+        val id1 = Notify.instantNotificationId("a".repeat(64))
+        val id2 = Notify.instantNotificationId("b".repeat(64))
+        assertTrue(id1 >= 100_000_000 && id2 >= 100_000_000 && id1 != id2)
+    }
 }

@@ -10,18 +10,22 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import kotlin.math.abs
 
 /**
- * Payment notifications (5B-2, D-142), channel "Payments". One per new payment, grouped when
- * there are 3 or more; the lock screen shows only "New payment". A tap (or "Change category")
- * opens the app at that payment's sheet; the app makes every change, through its outbox. Native
- * code never writes anything. Without the permission (Android 13+) nothing is posted.
+ * Payment notifications, channel "Payments":
+ * - Instant local notifications (`postInstant`): posted inside SmsReceiver (<20 ms) right after
+ *   on-device parsing, using the local merchant cache for learned names/categories. Incoming
+ *   credits get one-tap "Paid back" / "Not paid back" broadcast buttons that work without
+ *   opening the app or waiting for Render to wake.
+ * - Server fallback notifications (`post`): used only for recent inbox-caught payments that were
+ *   not already announced live.
  */
 object Notify {
     const val CHANNEL = "payments"
     const val EXTRA_TXN = "flash_txn"
     const val EXTRA_ACT = "flash_act"
-    const val EXTRA_ITEM = "flash_item" // 5G-A: the payment's basics (Wire.openItem), JSON
+    const val EXTRA_ITEM = "flash_item"
     private const val GROUP = "flash-payments"
     private const val SUMMARY_ID = 1
 
@@ -35,13 +39,109 @@ object Notify {
         if (manager.getNotificationChannel(CHANNEL) == null) {
             manager.createNotificationChannel(
                 NotificationChannel(CHANNEL, "Payments", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                    description = "A new payment from your bank SMS"
+                    description = "Instant alerts for parsed bank payments"
                 },
             )
         }
     }
 
-    /** Posts the payments; returns how many. */
+    /** Pure rule: should an instant credit notification offer "Paid back" / "Not paid back"? */
+    fun shouldAskPaidBack(event: QueuedEvent): Boolean =
+        event.direction == "credit" &&
+            event.type != "refund" &&
+            "card_bill_payment" !in event.hints &&
+            "reversal" !in event.hints &&
+            event.channel != "fd"
+
+    /** Pure display helper: learned name from local cache, else readable title-cased raw payee. */
+    fun instantDisplayName(counterpartyRaw: String?, cached: CachedMerchant?): String? {
+        cached?.displayName?.takeIf { it.isNotBlank() }?.let { return it }
+        val raw = counterpartyRaw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if ('@' in raw && ' ' !in raw) return raw.lowercase()
+        return raw.lowercase().split(Regex("\\s+")).joinToString(" ") { w ->
+            w.replaceFirstChar { c -> c.titlecaseChar() }
+        }
+    }
+
+    /** Deterministic positive notification id derived from client_event_hash. */
+    fun instantNotificationId(clientEventHash: String): Int {
+        val h = abs(clientEventHash.hashCode() and 0x3FFFFFFF)
+        return 100_000_000 + (h % 800_000_000) * 2
+    }
+
+    /** Post an instant local notification directly from an on-device parsed SMS (<20 ms). */
+    fun postInstant(context: Context, queue: SmsQueue, event: QueuedEvent): Boolean {
+        if (!allowed(context)) return false
+        channel(context)
+        val cached = queue.lookupMerchant(event.counterpartyRaw)
+        val name = instantDisplayName(event.counterpartyRaw, cached)
+        val askPaidBack = shouldAskPaidBack(event)
+        val synthetic = NewPayment(
+            deviceMsgId = event.clientEventHash,
+            id = 0L,
+            direction = event.direction,
+            amountPaise = event.amountPaise,
+            name = name,
+            categoryName = cached?.categoryName,
+            role = if (event.direction == "debit") "spend" else "uncertain",
+            paidBackQuestion = askPaidBack,
+            category = cached?.categorySlug,
+            timeUtc = event.txnTimeUtc,
+            clientEventHash = event.clientEventHash,
+        )
+        val notifId = instantNotificationId(event.clientEventHash)
+        val text = Wire.notificationText(synthetic)
+        val launchIntent = Intent(context, MainActivity::class.java)
+            .setAction("app.flashexpense.android.INSTANT_$notifId")
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val contentPi = PendingIntent.getActivity(
+            context,
+            notifId,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val public = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_flash)
+            .setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setContentIntent(contentPi)
+            .setContentTitle("Flash")
+            .setContentText("New payment")
+            .build()
+
+        val builder = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_flash)
+            .setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setContentIntent(contentPi)
+            .setContentTitle("Flash")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(public)
+
+        if (askPaidBack) {
+            builder.addAction(
+                0,
+                "Paid back",
+                quickActionIntent(context, event.clientEventHash, NotificationActionReceiver.PAYBACK_YES, notifId, 1),
+            )
+            builder.addAction(
+                0,
+                "Not paid back",
+                quickActionIntent(context, event.clientEventHash, NotificationActionReceiver.PAYBACK_NO, notifId, 2),
+            )
+        }
+
+        return try {
+            NotificationManagerCompat.from(context).notify(notifId, builder.build())
+            true
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    /** Posts server-confirmed fallback notifications (recent inbox rows not announced live). */
     fun post(context: Context, payments: List<NewPayment>): Int {
         if (payments.isEmpty() || !allowed(context)) return 0
         channel(context)
@@ -49,6 +149,7 @@ object Notify {
         val grouped = payments.size >= 3
         return try {
             for (p in payments) {
+                val notifId = notificationId(p.id)
                 val text = Wire.notificationText(p)
                 val public = base(context, p).setContentTitle("Flash").setContentText("New payment").build()
                 val n = base(context, p)
@@ -58,8 +159,14 @@ object Notify {
                     .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                     .setPublicVersion(public)
                     .apply { if (grouped) setGroup(GROUP) }
-                    .addAction(0, "Change category", open(context, p, "category"))
-                manager.notify(notificationId(p.id), n.build())
+                val hash = p.clientEventHash
+                if (p.paidBackQuestion && !hash.isNullOrBlank()) {
+                    n.addAction(0, "Paid back", quickActionIntent(context, hash, NotificationActionReceiver.PAYBACK_YES, notifId, 1))
+                    n.addAction(0, "Not paid back", quickActionIntent(context, hash, NotificationActionReceiver.PAYBACK_NO, notifId, 2))
+                } else {
+                    n.addAction(0, "Change category", open(context, p, "category"))
+                }
+                manager.notify(notifId, n.build())
             }
             if (grouped) {
                 val summary = NotificationCompat.Builder(context, CHANNEL)
@@ -74,9 +181,30 @@ object Notify {
                 manager.notify(SUMMARY_ID, summary)
             }
             payments.size
-        } catch (e: SecurityException) { // the permission was taken away just now
+        } catch (_: SecurityException) {
             0
         }
+    }
+
+    private fun quickActionIntent(
+        context: Context,
+        eventHash: String,
+        action: String,
+        notifId: Int,
+        slot: Int,
+    ): PendingIntent {
+        val intent = Intent(context, NotificationActionReceiver::class.java)
+            .setAction(NotificationActionReceiver.ACTION_QUICK_ANSWER)
+            .putExtra(NotificationActionReceiver.EXTRA_EVENT_HASH, eventHash)
+            .putExtra(NotificationActionReceiver.EXTRA_QUICK_ACTION, action)
+            .putExtra(NotificationActionReceiver.EXTRA_NOTIF_ID, notifId)
+        val reqCode = notifId + slot
+        return PendingIntent.getBroadcast(
+            context,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     private fun base(context: Context, p: NewPayment): NotificationCompat.Builder =
@@ -86,19 +214,21 @@ object Notify {
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setContentIntent(open(context, p, null))
 
-    /** Opens the app at this payment (cold or warm start); `act` "category": its category list. */
     private fun open(context: Context, p: NewPayment, act: String?): PendingIntent {
         val txnId = p.id
         val intent = Intent(context, MainActivity::class.java)
-            .setAction("app.flashexpense.android.OPEN_${txnId}_${act ?: "sheet"}") // one PendingIntent each
+            .setAction("app.flashexpense.android.OPEN_${txnId}_${act ?: "sheet"}")
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             .putExtra(EXTRA_TXN, txnId)
             .putExtra(EXTRA_ACT, act ?: "sheet")
         Wire.openItem(p)?.let { intent.putExtra(EXTRA_ITEM, it) }
-        return PendingIntent.getActivity(context, notificationId(txnId) + if (act == null) 0 else 1, intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        return PendingIntent.getActivity(
+            context,
+            notificationId(txnId) + if (act == null) 0 else 1,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
-    /** One notification per payment, the same id when a payment is announced again. */
     fun notificationId(txnId: Long): Int = (txnId % 100_000_000L).toInt() * 2 + 10
 }

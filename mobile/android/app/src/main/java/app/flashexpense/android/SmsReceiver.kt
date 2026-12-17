@@ -45,6 +45,7 @@ class SmsReceiver : BroadcastReceiver() {
             )
             if (queued != null) {
                 cores += core
+                Notify.postInstant(context, queue, queued)
             }
         }
         if (cores.isEmpty()) return
