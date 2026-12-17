@@ -213,12 +213,20 @@ function Categories({ a }: { a: Data }) {
       {shown.map((c) => {
         const top = Math.max(1, ...c.months)
         const n = c.months.length
+        // Open the month contributing the largest share of this category (tie-breaking to newest)
+        // so tapping a multi-month bar jumps straight to the transactions behind the figure.
+        let peakIdx = n - 1
+        for (let i = 0; i < n; i++) {
+          if (c.months[i] >= c.months[peakIdx] && c.months[i] > 0) peakIdx = i
+        }
+        const targetMonth = a.months[peakIdx]?.month ?? a.end
+        const spanText = n > 1 ? `${n}-month Spent` : 'Spent'
         return (
-          <RowButton key={c.slug} onClick={() => seeTransactions({ month: a.end, category: c.slug })} label={`${c.name}: ${rupees(c.total_paise)}, ${percent(c.share_bp)} of Spent`}>
+          <RowButton key={c.slug} onClick={() => seeTransactions({ month: targetMonth, category: c.slug })} label={`${c.name}: ${rupees(c.total_paise)}, ${percent(c.share_bp)} of ${spanText}`}>
             <CategoryTile slug={c.slug} />
             <span className="min-w-[min(6rem,30vw)] flex-1">
               <span className="block wrap-break-word">{c.name}</span>
-              <span className="block text-xs text-muted">{percent(c.share_bp)} of Spent</span>
+              <span className="block text-xs text-muted">{percent(c.share_bp)} of {spanText}</span>
             </span>
             <svg viewBox={`0 0 ${n * 6} 20`} className="h-5 w-16 shrink-0" aria-hidden="true">
               {c.months.map((v, i) => {

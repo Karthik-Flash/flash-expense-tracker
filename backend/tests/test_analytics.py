@@ -62,3 +62,87 @@ def test_bad_ranges_are_422(client, data) -> None:
     assert fetch(client, "2026-03", "2026-01").status_code == 422
     assert fetch(client, "2023-01", "2026-01").status_code == 422  # more than 24 months
     assert fetch(client, "2026-13", "2026-14").status_code == 422
+
+
+def test_uncategorised_share_is_paise_weighted_and_excludes_ignored_and_credits(
+    client, data
+) -> None:
+    """P0 regression: Uncategorised % is strictly paise-weighted over spending roles only."""
+
+    def add_manual(body: dict) -> int:
+        res = client.post(
+            "/api/v1/transactions",
+            headers=bearer(token()) | {"Idempotency-Key": str(uuid.uuid4())},
+            json=body,
+        )
+        assert res.status_code == 201, res.text
+        return res.json()["result"]["id"]
+
+    # 2026-08: ₹1000 food_drinks, ₹10 + ₹15 uncategorised, ₹5000 ignored debit, ₹5000 credit.
+    add_manual(
+        {
+            "direction": "debit",
+            "amount_paise": 100_000,
+            "counterparty": "TEST CAFE",
+            "txn_time_utc": "2026-08-10T10:00:00Z",
+            "category": "food_drinks",
+        }
+    )
+    add_manual(
+        {
+            "direction": "debit",
+            "amount_paise": 1_000,
+            "counterparty": "UNKNOWN SHOP A",
+            "txn_time_utc": "2026-08-11T10:00:00Z",
+        }
+    )
+    add_manual(
+        {
+            "direction": "debit",
+            "amount_paise": 1_500,
+            "counterparty": "UNKNOWN SHOP B",
+            "txn_time_utc": "2026-08-12T10:00:00Z",
+        }
+    )
+    ignored_id = add_manual(
+        {
+            "direction": "debit",
+            "amount_paise": 500_000,
+            "counterparty": "IGNORED VENDOR",
+            "txn_time_utc": "2026-08-13T10:00:00Z",
+        }
+    )
+    ign = client.put(
+        f"/api/v1/transactions/{ignored_id}/ignore",
+        headers=bearer(token()) | {"Idempotency-Key": str(uuid.uuid4())},
+    )
+    assert ign.status_code == 200, ign.text
+    add_manual(
+        {
+            "direction": "credit",
+            "amount_paise": 500_000,
+            "counterparty": "TEST PAYER",
+            "txn_time_utc": "2026-08-14T10:00:00Z",
+        }
+    )
+    # 2026-07: ₹500 uncategorised debit to verify multi-month range vs single-month.
+    add_manual(
+        {
+            "direction": "debit",
+            "amount_paise": 50_000,
+            "counterparty": "OLDER SHOP 99",
+            "txn_time_utc": "2026-07-15T10:00:00Z",
+        }
+    )
+
+    aug = fetch(client, "2026-08", "2026-08").json()
+    aug_cats = {c["slug"]: c for c in aug["categories"]}
+    assert aug["months"][0]["spent_paise"] == 102_500
+    assert aug_cats["uncategorised"]["total_paise"] == 2_500
+    assert aug_cats["uncategorised"]["share_bp"] == share(2_500, 102_500)
+
+    two = fetch(client, "2026-07", "2026-08").json()
+    two_cats = {c["slug"]: c for c in two["categories"]}
+    assert two_cats["uncategorised"]["months"] == [50_000, 2_500]
+    assert two_cats["uncategorised"]["total_paise"] == 52_500
+    assert two_cats["uncategorised"]["share_bp"] == share(52_500, 152_500)

@@ -973,6 +973,188 @@ def test_dual_bank_identical_1_rupee_credits_and_delayed_sms_scenarios(
         assert len(cands) >= 2
 
 
+def test_legacy_pre_phase1_rescan_never_duplicates_utr_or_refless_sms(
+    client, db_engine, token
+) -> None:
+    """P0 regression (D-169): rescanning SMS via /ingest/transactions merges onto pre-Phase-1
+    legacy `raw_messages`-backed rows (both old `ref` keys with utr_norm=None AND ref-less SMS),
+    while mapping repeated genuine Rs.1 payments 1-to-1 without losing or doubling any row."""
+    from datetime import datetime
+
+    from app.models import IngestEvent, ParseResult, RawMessage, TransactionSource
+    from app.pipeline.dedupe import legacy_ref_key
+
+    # Seed an owner via one quick upload so we know the device's owner_id
+    seed_t = WHEN + timedelta(days=14)
+    assert _upload_events(client, token, _event("99" + "0" * 62, when=seed_t)).status_code == 200
+    with sessionmaker(db_engine)() as s:
+        owner = s.scalar(select(Transaction.owner_id))
+
+        def add_legacy(
+            dedupe_key: str,
+            *,
+            amount_paise: int,
+            counterparty: str,
+            reference: str | None,
+            when: datetime,
+            tag: str,
+        ) -> int:
+            raw = RawMessage(
+                owner_id=owner,
+                source="live_sms",
+                sender_raw="VM-HDFCBK-S",
+                sender_core="HDFCBK",
+                body=f"FAKE LEGACY {tag}",
+                received_at=when,
+                content_hash=f"{tag:<64}".replace(" ", "0"),
+            )
+            s.add(raw)
+            s.flush()
+            pr = ParseResult(
+                raw_message_id=raw.id,
+                parser_version="hdfc-1.1.0",
+                status="parsed",
+                is_current=True,
+                bank="HDFC",
+                template_id="H01",
+                type="debit",
+                direction="debit",
+                amount_paise=amount_paise,
+                currency="INR",
+                account_last4="0001",
+                channel="upi",
+                counterparty_raw=counterparty,
+                reference=reference,
+                txn_time_utc=when,
+                time_inferred=True,
+                hints=[],
+            )
+            s.add(pr)
+            s.flush()
+            txn = Transaction(
+                owner_id=owner,
+                dedupe_key=dedupe_key,
+                type="debit",
+                direction="debit",
+                amount_paise=amount_paise,
+                currency="INR",
+                account_last4="0001",
+                channel="upi",
+                counterparty_raw=counterparty,
+                reference=reference,
+                utr_norm=None,  # simulates pre-Phase-1 DB before 0021 backfill
+                txn_time_utc=when,
+                time_inferred=True,
+                bank="HDFC",
+                hints=[],
+                status="active",
+            )
+            s.add(txn)
+            s.flush()
+            s.add(
+                TransactionSource(
+                    transaction_id=txn.id, raw_message_id=raw.id, parse_result_id=pr.id
+                )
+            )
+            return txn.id
+
+        t_leg = WHEN + timedelta(days=15)
+        # 1. Pre-Phase-1 UTR row (old `ref` dedupe_key, utr_norm=None)
+        id_utr = add_legacy(
+            legacy_ref_key("HDFC", "debit", 200000, "612300000801"),
+            amount_paise=200000,
+            counterparty="test.person@okaxis",
+            reference="612300000801",
+            when=t_leg,
+            tag="leg_utr",
+        )
+        # 2. Pre-Phase-1 ref-less card row (Google Rs.442.78)
+        id_card = add_legacy(
+            "legacy_raw_hash_google_44278",
+            amount_paise=44278,
+            counterparty="GOOGLE",
+            reference=None,
+            when=t_leg + timedelta(hours=1),
+            tag="leg_card",
+        )
+        # 3. TWO genuine pre-Phase-1 ref-less Rs.1 payments on the same day
+        id_1a = add_legacy(
+            "legacy_raw_hash_1a",
+            amount_paise=100,
+            counterparty="test.person@okaxis",
+            reference=None,
+            when=t_leg + timedelta(hours=2),
+            tag="leg_1a",
+        )
+        id_1b = add_legacy(
+            "legacy_raw_hash_1b",
+            amount_paise=100,
+            counterparty="test.person@okaxis",
+            reference=None,
+            when=t_leg + timedelta(hours=2, minutes=1),
+            tag="leg_1b",
+        )
+        s.commit()
+
+    # Now the new APK rescans those 4 historical SMS via /api/v1/ingest/transactions!
+    res = _upload_events(
+        client,
+        token,
+        _event(
+            "a1" + "0" * 62,
+            amount_paise=200000,
+            counterparty="test.person@okaxis",
+            reference="612300000801",
+            utr_norm="612300000801",
+            when=t_leg,
+        ),
+        _event(
+            "a2" + "0" * 62,
+            amount_paise=44278,
+            counterparty="GOOGLE",
+            reference=None,
+            utr_norm=None,
+            when=t_leg + timedelta(hours=1, seconds=5),
+        ),
+        _event(
+            "a3" + "0" * 62,
+            amount_paise=100,
+            counterparty="test.person@okaxis",
+            reference=None,
+            utr_norm=None,
+            when=t_leg + timedelta(hours=2, seconds=2),
+        ),
+        _event(
+            "a4" + "0" * 62,
+            amount_paise=100,
+            counterparty="test.person@okaxis",
+            reference=None,
+            utr_norm=None,
+            when=t_leg + timedelta(hours=2, minutes=1, seconds=2),
+        ),
+    ).json()
+    assert res["counts"] == {"stored": 0, "merged": 4, "duplicate": 0}
+    with sessionmaker(db_engine)() as s:
+        assert (
+            len(s.scalars(select(Transaction).where(Transaction.amount_paise == 200000)).all()) == 1
+        )
+        assert (
+            len(s.scalars(select(Transaction).where(Transaction.amount_paise == 44278)).all()) == 1
+        )
+        assert len(s.scalars(select(Transaction).where(Transaction.amount_paise == 100)).all()) == 2
+        assert s.get(Transaction, id_utr).utr_norm == "612300000801"
+        assert {
+            e.transaction_id
+            for e in s.scalars(
+                select(IngestEvent).where(
+                    IngestEvent.client_event_hash.in_(
+                        ["a1" + "0" * 62, "a2" + "0" * 62, "a3" + "0" * 62, "a4" + "0" * 62]
+                    )
+                )
+            )
+        } == {id_utr, id_card, id_1a, id_1b}
+
+
 def test_quick_actions_atomic_and_device_endpoint_with_isolation(client, db_engine, token) -> None:
     import uuid
 
@@ -1035,3 +1217,142 @@ def test_quick_actions_atomic_and_device_endpoint_with_isolation(client, db_engi
         ops.ensure_fresh(s, owner_a)
         derived = s.get(TxnDerived, created["id"])
         assert derived.role == "ignored" and derived.role_basis == "owner"
+
+
+def test_simultaneous_two_second_gpay_payments_plus_hdfc_sms_yield_two_enriched_txns(
+    client, db_engine, token
+) -> None:
+    """P1 regression (D-170): Two identical ₹1 GPay notifications 2s apart (SBI + HDFC) plus
+    1 HDFC SMS MUST produce exactly 2 transactions (1 enriched HDFC with human name + UTR,
+    1 SBI/GPay with human name) in BOTH (G1, G2, S) and (S, G1, G2) arrival orders."""
+    from app.models import DuplicateCandidate, TxnDerived
+
+    # Order 1: GPay #1 (t0) -> GPay #2 (t0+2s) -> HDFC SMS (t0+4s, date-only with masked VPA)
+    t0 = WHEN + timedelta(days=20)
+    g1 = _event(
+        "f1" + "0" * 62,
+        source="notification",
+        bank="GPAY",
+        direction="credit",
+        amount_paise=100,
+        account_last4=None,
+        counterparty="TEST PERSON BETA",
+        reference=None,
+        utr_norm=None,
+        when=t0,
+        time_inferred=False,
+    )
+    g2 = _event(
+        "f1" + "1" * 62,
+        source="notification",
+        bank="GPAY",
+        direction="credit",
+        amount_paise=100,
+        account_last4=None,
+        counterparty="TEST PERSON BETA",
+        reference=None,
+        utr_norm=None,
+        when=t0 + timedelta(seconds=2),
+        time_inferred=False,
+    )
+    sms = _event(
+        "f1" + "2" * 62,
+        source="sms",
+        bank="HDFC",
+        direction="credit",
+        amount_paise=100,
+        account_last4="0001",
+        counterparty="*0008@ybl",
+        reference="612300009001",
+        utr_norm="612300009001",
+        when=t0 + timedelta(seconds=4),
+        received_at=t0 + timedelta(seconds=4),
+        time_inferred=True,
+    )
+    assert _upload_events(client, token, g1).json()["counts"]["stored"] == 1
+    assert _upload_events(client, token, g2).json()["counts"]["stored"] == 1
+    assert _upload_events(client, token, sms).json()["counts"]["merged"] == 1
+
+    with sessionmaker(db_engine)() as s:
+        from app.api import ops
+
+        txns = s.scalars(
+            select(Transaction)
+            .where(
+                Transaction.amount_paise == 100, Transaction.txn_time_utc >= t0 - timedelta(days=1)
+            )
+            .order_by(Transaction.txn_time_utc, Transaction.id)
+        ).all()
+        assert len(txns) == 2
+        assert {t.bank for t in txns} == {"GPAY", "HDFC"}
+        hdfc_t = next(t for t in txns if t.bank == "HDFC")
+        gpay_t = next(t for t in txns if t.bank == "GPAY")
+        assert hdfc_t.utr_norm == "612300009001"
+        assert hdfc_t.counterparty_raw == "TEST PERSON BETA *0008@ybl"
+        assert gpay_t.counterparty_raw == "TEST PERSON BETA"
+        ops.ensure_fresh(s, hdfc_t.owner_id)
+        assert s.get(TxnDerived, hdfc_t.id).display_name == "Test Person Beta"
+        assert s.get(TxnDerived, gpay_t.id).display_name == "Test Person Beta"
+        assert (
+            s.scalar(
+                select(DuplicateCandidate).where(
+                    DuplicateCandidate.txn_a.in_([hdfc_t.id, gpay_t.id]),
+                    DuplicateCandidate.rule == "cross_source_ambiguous",
+                    DuplicateCandidate.status == "open",
+                )
+            )
+            is None
+        )
+
+    # Order 2: HDFC SMS arrives FIRST (t1), then GPay #1 (t1+1s), then GPay #2 (t1+3s)
+    t1 = WHEN + timedelta(days=21)
+    sms_b = _event(
+        "f2" + "0" * 62,
+        source="sms",
+        bank="HDFC",
+        direction="credit",
+        amount_paise=300,
+        account_last4="0001",
+        counterparty="*0008@ybl",
+        reference="612300009002",
+        utr_norm="612300009002",
+        when=t1,
+        received_at=t1,
+        time_inferred=True,
+    )
+    g1_b = _event(
+        "f2" + "1" * 62,
+        source="notification",
+        bank="GPAY",
+        direction="credit",
+        amount_paise=300,
+        account_last4=None,
+        counterparty="TEST PERSON BETA",
+        reference=None,
+        utr_norm=None,
+        when=t1 + timedelta(seconds=1),
+        time_inferred=False,
+    )
+    g2_b = _event(
+        "f2" + "2" * 62,
+        source="notification",
+        bank="GPAY",
+        direction="credit",
+        amount_paise=300,
+        account_last4=None,
+        counterparty="TEST PERSON BETA",
+        reference=None,
+        utr_norm=None,
+        when=t1 + timedelta(seconds=3),
+        time_inferred=False,
+    )
+    assert _upload_events(client, token, sms_b).json()["counts"]["stored"] == 1
+    assert _upload_events(client, token, g1_b).json()["counts"]["merged"] == 1
+    assert _upload_events(client, token, g2_b).json()["counts"]["stored"] == 1
+    with sessionmaker(db_engine)() as s:
+        txns_b = s.scalars(select(Transaction).where(Transaction.amount_paise == 300)).all()
+        assert len(txns_b) == 2
+        assert {t.bank for t in txns_b} == {"GPAY", "HDFC"}
+        hdfc_b = next(t for t in txns_b if t.bank == "HDFC")
+        assert hdfc_b.counterparty_raw == "TEST PERSON BETA *0008@ybl"
+        assert hdfc_b.utr_norm == "612300009002"

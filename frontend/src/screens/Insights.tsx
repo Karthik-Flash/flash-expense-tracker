@@ -51,7 +51,7 @@ export function Insights() {
                 <div>
                   <InvestmentsSetting server={s.profile?.settings} />
                 </div>
-                <Link onClick={go('privacy')} title="What Flash stores" detail="Only your banks' SMS, never shared" />
+                <Link onClick={go('privacy')} title="What Flash stores" detail="Parsed on your phone — raw text never sent" />
                 <Link onClick={go('speed')} title="Speed and sync" detail="Launch times, changes waiting to sync" />
                 <Link onClick={go('delete')} title="Delete my account" detail="Everything of yours, for good" />
                 <Link onClick={signOut} title="Sign out" detail={s.account?.email ?? ''} />

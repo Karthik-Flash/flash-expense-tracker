@@ -141,7 +141,7 @@ class NotificationParserTest {
 
     @Test
     fun twoIdentical1RupeeDualBankPaymentsProduceTwoDistinctHashesAndTwoAlerts() {
-        // Real-world dual-bank scenario (D-167):
+        // Real-world dual-bank scenario (D-167, D-170):
         // 20:49 GPay #1 (SBI, no SMS) + 20:50 GPay #2 (HDFC) + 20:50:02 HDFC SMS.
         val t2049 = Instant.parse("2026-03-10T15:19:00Z").toEpochMilli() // 20:49 IST
         val t2050 = Instant.parse("2026-03-10T15:20:00Z").toEpochMilli() // 20:50 IST (60s later)
@@ -149,12 +149,12 @@ class NotificationParserTest {
             "TEST PERSON ALPHA paid you ₹1.00 | Payment from PhonePe",
         )
 
-        // 1. Samsung re-post 2s later on the SAME sbn.key IS suppressed
-        assertTrue(EventDedup.isNotifRepost(listOf(t2049), t2049 + 2_000L))
-        assertTrue(EventDedup.isNotifRepost(listOf(t2049), t2049))
+        // 1. Samsung re-post with identical postTime OR identical notification.when IS suppressed
+        assertTrue(EventDedup.isNotifRepost(listOf(t2049 to t2049), t2049, t2049))
+        assertTrue(EventDedup.isNotifRepost(listOf(t2049 to t2049), t2049 + 500L, t2049))
 
         // 2. Second genuine payment 60s later (even if GPay reuses sbn.key) is NOT a re-post
-        assertFalse(EventDedup.isNotifRepost(listOf(t2049), t2050))
+        assertFalse(EventDedup.isNotifRepost(listOf(t2049 to t2049), t2050, t2050))
 
         // 3. Incremented occIndex (0 vs 1) yields two distinct client_event_hash values
         val hash1 = EventDedup.notifEventHash("GPAY", "credit", 100L, textHash, t2049, 0)
@@ -168,5 +168,32 @@ class NotificationParserTest {
         assertTrue(EventDedup.canPairAlert("notification", existingPaired = false, "sms", 2_000L))
         assertFalse(EventDedup.canPairAlert("notification", existingPaired = true, "sms", 2_000L))
         assertFalse(EventDedup.canPairAlert("notification", existingPaired = false, "sms", 180_000L))
+    }
+
+    @Test
+    fun twoSimultaneousGpayPaymentsTwoSecondsApartKeepBothHashesAndBothNotifIds() {
+        // P1 regression (D-170): Two identical ₹1 GPay notifications arriving 2s apart in the
+        // same minute (e.g. SBI + HDFC) even on the SAME sbn.key must NOT be suppressed as a
+        // re-post, must get 2 distinct client_event_hash values, and 2 distinct Flash notifIds.
+        val t1 = Instant.parse("2026-03-10T16:16:00Z").toEpochMilli() // 21:46:00 IST
+        val t2 = t1 + 2_000L // 21:46:02 IST (2 seconds later!)
+        val textHash = app.flashexpense.android.parser.MoneyAndTime.bodyHash(
+            "TEST PERSON ALPHA paid you ₹1.00 | Payment from PhonePe",
+        )
+
+        // Different postTime AND different notification.when -> NEVER suppressed as re-post!
+        assertFalse(EventDedup.isNotifRepost(listOf(t1 to t1), t2, t2))
+        // True re-post of t1 (same notification.when even if postTime shifts) -> suppressed!
+        assertTrue(EventDedup.isNotifRepost(listOf(t1 to t1), t1 + 1_500L, t1))
+
+        val hash1 = EventDedup.notifEventHash("GPAY", "credit", 100L, textHash, t1, 0)
+        val hash2 = EventDedup.notifEventHash("GPAY", "credit", 100L, textHash, t2, 1)
+        assertNotEquals(hash1, hash2)
+        assertNotEquals(Notify.instantNotificationId(hash1), Notify.instantNotificationId(hash2))
+
+        // Same-source alert 2s apart MUST NOT overwrite the first Flash notification
+        assertFalse(EventDedup.canPairAlert("notification", existingPaired = false, "notification", 2_000L))
+        // Opposite-source HDFC SMS 2s later pairs cleanly with the unpaired GPay notification
+        assertTrue(EventDedup.canPairAlert("notification", existingPaired = false, "sms", 2_000L))
     }
 }

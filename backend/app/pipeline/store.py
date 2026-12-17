@@ -36,6 +36,7 @@ from app.pipeline.dedupe import (
     content_hash,
     event_key,
     is_candidate,
+    legacy_ref_key,
     merge_counterparty,
     normal_body,
     payees_compatible,
@@ -411,10 +412,27 @@ def _cross_source_matches(
             and (second_gap - best_gap) >= CROSS_SOURCE_MIN_SEPARATION
         ):
             return [tight[0]]
+        if _same_simultaneous_twins(tight):
+            return [tight[0]]
         return tight
 
     # Stage 2: delayed SMS fallback (±2 h or same IST day if date-only).
     return eligible
+
+
+def _same_simultaneous_twins(txns: list[Transaction]) -> bool:
+    """True when >=2 unlinked tight matches are symmetric simultaneous twins from the same app
+    and payee arriving within <=10s of each other (e.g. two ₹1 GPay credits 2s apart to SBI + HDFC).
+    Pairing an incoming bank SMS with the closest twin enriches it cleanly and preserves the other
+    twin as a separate transaction instead of inserting a 3rd unenriched row (D-170)."""
+    if len(txns) < 2:
+        return False
+    times = [t.txn_time_utc for t in txns]
+    if max(times) - min(times) > CROSS_SOURCE_EXACT_GAP:
+        return False
+    payees = {(t.counterparty_raw or "").strip().lower() for t in txns}
+    banks = {t.bank for t in txns}
+    return len(payees) == 1 and len(banks) == 1
 
 
 def _upgrade_from_sms(
@@ -459,6 +477,119 @@ def _add_candidate(session: Session, id_a: int, id_b: int, rule: str) -> int:
     return 0
 
 
+LEGACY_SMS_WINDOW = timedelta(minutes=10)
+
+
+def _find_legacy_or_utr_match(
+    session: Session,
+    owner_id: uuid.UUID,
+    parsed: ParsedMessage,
+    utr: str | None,
+    key: str,
+    source: str,
+) -> Transaction | None:
+    """Legacy-safe match before inserting a structured event (P0 hotfix, D-169):
+    (a) exact new `dedupe_key`,
+    (b) canonical `utr_norm` + `direction` + `amount_paise` (catches all pre-Phase-1 `ref`-keyed
+        rows regardless of old `dedupe_key` format, even if `utr_norm` was not yet backfilled),
+    (c) legacy `sha256("ref", bank, direction, amount_paise, reference)` key,
+    (d) for ref-less SMS (`source == "sms"` and `utr is None`): oldest active `raw_messages`-backed
+        (`TransactionSource`) row for `(owner_id, bank, direction, amount_paise, account_last4)`
+        within ±10 min (or same IST day when `time_inferred`) and compatible payee that has NOT
+        yet been linked to an `IngestEvent(source="sms")` (1-to-1 mapping preserves repeated
+        identical ₹1/₹50 payments!).
+    """
+    txn = find_by_key(session, owner_id, key)
+    if txn is not None:
+        return txn
+
+    if utr is not None:
+        by_utr = session.scalar(
+            select(Transaction)
+            .where(
+                Transaction.owner_id == owner_id,
+                Transaction.status == "active",
+                Transaction.direction == parsed.direction,
+                Transaction.amount_paise == parsed.amount_paise,
+                Transaction.utr_norm == utr,
+            )
+            .order_by(Transaction.id)
+        )
+        if by_utr is not None:
+            return by_utr
+        # Fallback for any pre-Phase-1 row whose utr_norm has not yet been backfilled.
+        unfilled = session.scalars(
+            select(Transaction)
+            .where(
+                Transaction.owner_id == owner_id,
+                Transaction.status == "active",
+                Transaction.direction == parsed.direction,
+                Transaction.amount_paise == parsed.amount_paise,
+                Transaction.utr_norm.is_(None),
+                Transaction.reference.is_not(None),
+            )
+            .order_by(Transaction.id)
+        ).all()
+        for cand in unfilled:
+            if canonical_utr(cand.reference, cand.hints or ()) == utr:
+                cand.utr_norm = utr
+                return cand
+
+    if parsed.reference and "mandate_reference" not in (parsed.hints or ()):
+        by_legacy = find_by_key(
+            session,
+            owner_id,
+            legacy_ref_key(parsed.bank, parsed.direction, parsed.amount_paise, parsed.reference),
+        )
+        if by_legacy is not None:
+            if utr and by_legacy.utr_norm is None:
+                by_legacy.utr_norm = utr
+            return by_legacy
+
+    if source == "sms" and utr is None and parsed.txn_time_utc is not None:
+        parsed_ist = parsed.txn_time_utc.astimezone(IST)
+        day_start = datetime(
+            parsed_ist.year, parsed_ist.month, parsed_ist.day, tzinfo=IST
+        ).astimezone(UTC)
+        day_end = day_start + timedelta(days=1) - timedelta(microseconds=1)
+        lo = min(parsed.txn_time_utc - LEGACY_SMS_WINDOW, day_start)
+        hi = max(parsed.txn_time_utc + LEGACY_SMS_WINDOW, day_end)
+        legacy_rows = session.scalars(
+            select(Transaction)
+            .join(TransactionSource, TransactionSource.transaction_id == Transaction.id)
+            .where(
+                Transaction.owner_id == owner_id,
+                Transaction.status == "active",
+                Transaction.bank == parsed.bank,
+                Transaction.direction == parsed.direction,
+                Transaction.amount_paise == parsed.amount_paise,
+                Transaction.utr_norm.is_(None),
+                Transaction.txn_time_utc.between(lo, hi),
+            )
+            .distinct()
+            .order_by(Transaction.txn_time_utc, Transaction.id)
+        ).all()
+        for t in legacy_rows:
+            if parsed.account_last4 and t.account_last4 and t.account_last4 != parsed.account_last4:
+                continue
+            within_10m = abs(t.txn_time_utc - parsed.txn_time_utc) <= LEGACY_SMS_WINDOW
+            same_day = (parsed.time_inferred or t.time_inferred) and (
+                t.txn_time_utc.astimezone(IST).date() == parsed_ist.date()
+            )
+            if not (within_10m or same_day):
+                continue
+            if not payees_compatible(t.counterparty_raw, parsed.counterparty_raw):
+                continue
+            has_sms_event = session.scalar(
+                select(IngestEvent.id).where(
+                    IngestEvent.transaction_id == t.id, IngestEvent.source == "sms"
+                )
+            )
+            if has_sms_event is None:
+                return t
+    return None
+
+
 def ingest_event(
     session: Session,
     owner_id: uuid.UUID,
@@ -489,7 +620,7 @@ def ingest_event(
         return "duplicate", None
 
     utr = canonical_utr(parsed.reference, parsed.hints)
-    txn = find_by_key(session, owner_id, key)
+    txn = _find_legacy_or_utr_match(session, owner_id, parsed, utr, key, source)
     cross_ambiguous: list[Transaction] = []
 
     if txn is not None:
