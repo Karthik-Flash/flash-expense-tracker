@@ -399,6 +399,8 @@ class OwnerSetting(Base):
     count_investments_in_spent: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false")
     )
+    # Owner's own UPI VPA for receiving bill-split paybacks (UpgradePhase 3, D-173).
+    upi_vpa: Mapped[str | None] = mapped_column(String(120))
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime)
     source: Mapped[str] = mapped_column(String(10))
 
@@ -734,3 +736,66 @@ class TxnLink(Base):
     rule: Mapped[str] = mapped_column(String(32))
     reason: Mapped[str] = mapped_column(String(32))
     decided_by: Mapped[str] = mapped_column(String(6))
+
+
+# --- Bill Splitting (UpgradePhase 3, D-173) -----------------------------------
+
+SPLIT_MODES = ("equal", "itemized")
+SPLIT_SHARE_STATUSES = ("pending", "partial", "settled")
+
+
+class Split(Base):
+    """A single-player bill split attached to one debit transaction (D-173).
+
+    Does not alter the debit's Spent figure; incoming paybacks flow through the
+    existing Paid back / Net engine when settled. RLS on; deleted with account."""
+
+    __tablename__ = "splits"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "transaction_id", name="uq_split_owner_txn"),
+        CheckConstraint(_in("mode", SPLIT_MODES), name="ck_split_mode"),
+        CheckConstraint("total_paise > 0 AND owner_share_paise >= 0", name="ck_split_amounts"),
+    )
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column(Uuid, index=True)
+    transaction_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("transactions.id", ondelete="CASCADE"), index=True
+    )
+    mode: Mapped[str] = mapped_column(String(16))
+    total_paise: Mapped[int] = mapped_column(BigInteger)
+    owner_share_paise: Mapped[int] = mapped_column(BigInteger)
+    note: Mapped[str | None] = mapped_column(String(120))
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+
+class SplitShare(Base):
+    """One participant's owed share inside a Split (D-173). RLS on; deleted with account."""
+
+    __tablename__ = "split_shares"
+    __table_args__ = (
+        CheckConstraint(_in("status", SPLIT_SHARE_STATUSES), name="ck_split_share_status"),
+        CheckConstraint(
+            "share_paise > 0 AND settled_paise >= 0 AND settled_paise <= share_paise",
+            name="ck_split_share_amounts",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column(Uuid, index=True)
+    split_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("splits.id", ondelete="CASCADE"), index=True
+    )
+    party_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("parties.id", ondelete="SET NULL"), index=True
+    )
+    participant_name: Mapped[str] = mapped_column(String(80))
+    share_paise: Mapped[int] = mapped_column(BigInteger)
+    settled_paise: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
+    settled_txn_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("transactions.id", ondelete="SET NULL")
+    )
+    status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime)

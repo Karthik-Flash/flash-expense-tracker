@@ -43,6 +43,7 @@ USER_TABLES = {"app_users", "invites", "auth_deletions"}  # 0015: several users 
 SETTING_TABLES = {"owner_settings"}  # 0016: "Count investments in Spent" (D-136)
 VERSION_TABLES = {"data_versions"}  # 0017: the snapshot's data version (D-140)
 INGEST_TABLES = {"ingest_events"}  # 0020: structured on-device events (zero raw SMS)
+SPLIT_TABLES = {"splits", "split_shares"}  # 0022: single-player bill splits (D-173)
 NEW_TABLES = (
     PIPELINE_TABLES
     | OWNER_TABLES
@@ -57,6 +58,7 @@ NEW_TABLES = (
     | SETTING_TABLES
     | VERSION_TABLES
     | INGEST_TABLES
+    | SPLIT_TABLES
 )  # every app table but heartbeat
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 NEWER_COLUMNS = {"origin", "utr_norm"}  # Phase 2 tables' columns added later (0017, 0020)
@@ -107,6 +109,10 @@ def test_upgrade_check_downgrade_upgrade(url: str) -> None:
     def columns(table: str) -> set[str]:
         return {c["name"] for c in inspect(create_engine(url)).get_columns(table)}
 
+    command.downgrade(cfg, "0021")
+    assert not SPLIT_TABLES & tables(url) and "upi_vpa" not in columns("owner_settings")
+    command.upgrade(cfg, "head")
+    assert tables(url) >= SPLIT_TABLES and "upi_vpa" in columns("owner_settings")
     command.downgrade(cfg, "0020")
     assert "ingest_events" in tables(url) and "utr_norm" in columns("transactions")
     command.upgrade(cfg, "head")

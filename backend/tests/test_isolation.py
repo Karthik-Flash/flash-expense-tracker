@@ -92,6 +92,17 @@ CASES: dict[tuple[str, str], tuple[object, bool]] = {
     ("DELETE", "/api/v1/rules/{party_id}"): (None, False),
     ("PUT", "/api/v1/transactions/{txn_id}/leave"): ({"question": "category"}, False),  # 5G
     ("DELETE", "/api/v1/transactions/{txn_id}/leave"): (None, False),
+    ("PUT", "/api/v1/transactions/{txn_id}/split"): (
+        {
+            "mode": "equal",
+            "owner_share_paise": 500,
+            "shares": [{"participant_name": "B Friend", "share_paise": 500}],
+        },
+        False,
+    ),
+    ("DELETE", "/api/v1/transactions/{txn_id}/split"): (None, False),
+    ("PUT", "/api/v1/splits/{split_id}/shares/{share_id}/settle"): ({}, False),
+    ("DELETE", "/api/v1/splits/{split_id}/shares/{share_id}/settle"): (None, False),
 }
 
 
@@ -141,6 +152,22 @@ def two_users(client, data, db_engine, monkeypatch) -> dict:
     rule = {"category": "groceries", "scope": "merchant"}  # D-149: A has a rule
     path = f"/api/v1/transactions/{named['id']}/category"
     assert client.put(path, headers=a | key(), json=rule).status_code == 200
+    # D-173: A has a bill split on a debit transaction so B's probes target real split/share ids
+    amt = named["amount_paise"]
+    own_part = amt // 2
+    friend_part = amt - own_part
+    sp_res = client.put(
+        f"/api/v1/transactions/{named['id']}/split",
+        headers=a | key(),
+        json={
+            "mode": "equal",
+            "owner_share_paise": own_part,
+            "shares": [{"participant_name": "ALPHA SPLIT FRIEND", "share_paise": friend_part}],
+            "note": "ALPHA DINNER",
+        },
+    )
+    assert sp_res.status_code == 200, sp_res.text
+    sp = sp_res.json()["split"]
     snap = client.get("/api/v1/sync/snapshot", headers=a).json()
     sender = snap["todo"]["senders"][0]["id"]
     answer_key = key()
@@ -151,10 +178,13 @@ def two_users(client, data, db_engine, monkeypatch) -> dict:
     return {
         "txn_id": txns[0], "txn_a": txns[0], "txn_b": txns[1], "A_TXN_2": txns[1],
         "sender_id": sender, "label_id": label, "A_LABEL_ID": label, "device_id": device,
-        "account_id": acct_id,
+        "account_id": acct_id, "split_id": sp["id"], "share_id": sp["shares"][0]["id"],
         "invite_id": invite, "party_id": snap["profile"]["rules"][0]["party_id"],
         "answer_key": answer_key, "answer_path": f"/api/v1/senders/{sender}",
-        "markers": [A_LABEL, device, "ALPHA PHONE", "ALPHA HDFC", *senders],
+        "markers": [
+            A_LABEL, device, "ALPHA PHONE", "ALPHA HDFC",
+            "ALPHA SPLIT FRIEND", "ALPHA DINNER", *senders,
+        ],
     }  # fmt: skip
 
 
@@ -172,7 +202,7 @@ def test_b_reaches_nothing_of_a_on_any_route(client, db_engine, two_users) -> No
     ids = two_users
     found = routes()
     assert found == set(CASES), f"routes without a case: {sorted(found - set(CASES))}"
-    assert len(found) == 55
+    assert len(found) == 59
     before = a_view(client)
     b = bearer(token(SUB_B))
     for (method, template), (body, own) in sorted(CASES.items()):

@@ -16,7 +16,15 @@ from types import SimpleNamespace
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    model_validator,
+)
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -47,7 +55,7 @@ from app.models import (
     TxnDerived,
     TxnLabel,
 )
-from app.pipeline import owner_actions
+from app.pipeline import owner_actions, splits
 from app.pipeline.recompute import OwnerDataError, last_run_time, plan, stale_reason
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(current_owner)])
@@ -883,21 +891,37 @@ def _suggestions(session: Session, owner: uuid.UUID, names: tuple[str, ...]) -> 
 
 
 class Settings(Body):
-    count_investments_in_spent: StrictBool  # true or false only, never "yes" or 1
+    count_investments_in_spent: StrictBool | None = None
+    upi_vpa: str | None = None
 
 
 @router.put("/profile/settings")
 def set_settings(owner: Owner, session: Db, op: ops.OpDep, body: Settings):
-    """The owner's settings (D-136): "Count investments in Spent". No derived row changes:
-    totals read the setting when they are worked out."""
+    """The owner's settings (D-136, D-173): "Count investments in Spent" and/or `upi_vpa`."""
+    if not body.model_fields_set:
+        raise HTTPException(422, "provide at least one setting to update")
 
     def action() -> dict:
+        kwargs: dict = {}
+        if "upi_vpa" in body.model_fields_set:
+            kwargs["upi_vpa"] = body.upi_vpa
         changed = owner_actions.set_owner_settings(
-            session, owner, body.count_investments_in_spent, "app"
+            session,
+            owner,
+            count_investments_in_spent=body.count_investments_in_spent,
+            source="app",
+            **kwargs,
         )
         return {"settings": changed}
 
-    return ops.write(session, owner, op, action, body.model_dump(), recomputes=False)
+    return ops.write(
+        session,
+        owner,
+        op,
+        action,
+        body.model_dump(exclude_unset=True),
+        recomputes=False,
+    )
 
 
 @router.put("/people/{txn_id}/name")
@@ -1067,3 +1091,107 @@ def delete_own_account(owner: Owner, session: Db, op: ops.OpDep, account_id: Id)
         return {"id": account_id, "deleted": True}
 
     return ops.write(session, owner, op, action)
+
+
+# --- Single-player bill splitting (UpgradePhase 3, D-173) --------------------------------
+
+
+class SplitShareInput(Body):
+    participant_name: str
+    share_paise: StrictInt
+    party_id: StrictInt | None = None
+    person_id: str | None = None
+
+
+class SplitUpsert(Body):
+    mode: Literal["equal", "itemized"]
+    owner_share_paise: StrictInt
+    shares: list[SplitShareInput]
+    note: str | None = None
+
+
+class SplitSettle(Body):
+    settled_paise: StrictInt | None = None
+    settled_txn_id: StrictInt | None = None
+
+
+@router.put("/transactions/{txn_id}/split")
+def upsert_split(owner: Owner, session: Db, op: ops.OpDep, txn_id: Id, body: SplitUpsert):
+    """Create or update a bill split on a debit transaction (D-173). Does not change Spent."""
+
+    def action() -> dict:
+        sp = splits.upsert_split(
+            session,
+            owner,
+            txn_id,
+            mode=body.mode,
+            owner_share_paise=body.owner_share_paise,
+            shares_in=[s.model_dump() for s in body.shares],
+            note=body.note,
+        )
+        return {"split": sp}
+
+    return ops.write(session, owner, op, action, body.model_dump(), recomputes=False)
+
+
+@router.delete("/transactions/{txn_id}/split")
+def delete_split(owner: Owner, session: Db, op: ops.OpDep, txn_id: Id):
+    """Remove a bill split from a transaction (D-173)."""
+
+    def action() -> dict:
+        splits.delete_split(session, owner, txn_id)
+        return {"transaction_id": txn_id, "deleted": True}
+
+    return ops.write(session, owner, op, action, recomputes=False)
+
+
+@router.put("/splits/{split_id}/shares/{share_id}/settle")
+def settle_split_share(
+    owner: Owner,
+    session: Db,
+    op: ops.OpDep,
+    split_id: Id,
+    share_id: Id,
+    body: SplitSettle | None = None,
+):
+    """Mark a friend's split share settled (cash or linked incoming credit payback, D-173)."""
+    payload = body or SplitSettle()
+    recompute_needed = payload.settled_txn_id is not None
+
+    def action() -> dict:
+        sp, _ = splits.settle_share(
+            session,
+            owner,
+            split_id,
+            share_id,
+            settled_paise=payload.settled_paise,
+            settled_txn_id=payload.settled_txn_id,
+            source="app",
+        )
+        return {"split": sp}
+
+    return ops.write(
+        session,
+        owner,
+        op,
+        action,
+        payload.model_dump(),
+        recomputes=recompute_needed,
+    )
+
+
+@router.delete("/splits/{split_id}/shares/{share_id}/settle")
+def unsettle_split_share(
+    owner: Owner,
+    session: Db,
+    op: ops.OpDep,
+    split_id: Id,
+    share_id: Id,
+):
+    """Undo settlement on a split share (D-173)."""
+
+    def action() -> dict:
+        sp = splits.unsettle_share(session, owner, split_id, share_id)
+        return {"split": sp}
+
+    return ops.write(session, owner, op, action, recomputes=False)

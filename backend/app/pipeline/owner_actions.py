@@ -480,20 +480,38 @@ def answer_transfer(
     return a, b
 
 
+_UNSET = object()
+
+
 def owner_settings(session: Session, owner_id: uuid.UUID) -> dict:
-    """The owner's settings (D-136); every default when the owner never changed one. Since
+    """The owner's settings (D-136, D-173); every default when the owner never changed one. Since
     5G (D-156) investments count in Spent unless the owner turned that off: the safer side of
     "a guess never lowers Net" (an investment the engine is unsure of stays in Spent)."""
     row = session.get(OwnerSetting, owner_id)
-    return {"count_investments_in_spent": True if row is None else row.count_investments_in_spent}
+    return {
+        "count_investments_in_spent": True if row is None else row.count_investments_in_spent,
+        "upi_vpa": None if row is None else row.upi_vpa,
+    }
 
 
 def set_owner_settings(
-    session: Session, owner_id: uuid.UUID, count_investments_in_spent: bool, source: str
+    session: Session,
+    owner_id: uuid.UUID,
+    count_investments_in_spent: bool | None = None,
+    source: str = "app",
+    *,
+    upi_vpa: object = _UNSET,
 ) -> dict:
-    """ "Count investments in Spent" (D-136): owner data, read when totals are worked out."""
-    row = session.get(OwnerSetting, owner_id) or OwnerSetting(owner_id=owner_id)
-    row.count_investments_in_spent = count_investments_in_spent
+    """Update owner settings: "Count investments in Spent" (D-136) and/or `upi_vpa` (D-173)."""
+    from app.pipeline.splits import clean_vpa
+
+    row = session.get(OwnerSetting, owner_id)
+    if row is None:
+        row = OwnerSetting(owner_id=owner_id, count_investments_in_spent=True)
+    if count_investments_in_spent is not None:
+        row.count_investments_in_spent = count_investments_in_spent
+    if upi_vpa is not _UNSET:
+        row.upi_vpa = clean_vpa(upi_vpa if isinstance(upi_vpa, str) or upi_vpa is None else None)
     row.updated_at, row.source = datetime.now(UTC), source
     session.add(row)
     session.flush()

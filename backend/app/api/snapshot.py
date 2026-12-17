@@ -21,7 +21,7 @@ from app.engine.categorise import UNCATEGORISED
 from app.engine.credits import PaybackRow, payback_links
 from app.engine.reconcile import IST, counted
 from app.models import AppUser, Label, OwnerLinkDecision, Transaction, TxnDerived, TxnLink
-from app.pipeline import owner_actions, statement, version
+from app.pipeline import owner_actions, splits, statement, version
 from app.pipeline.recompute import VERSIONS
 
 SCHEMA_VERSION = 1
@@ -273,6 +273,8 @@ def build(session, owner, caller: Caller | None = None, acct: dict | None = None
         },
         # 5B-1 (D-134): payback -> the payment it pays back, linked or a candidate.
         "paybacks": paybacks(items, upi_ids(session, owner)),
+        # UpgradePhase 3 (D-173): single-player bill splits & per-friend owed shares.
+        "splits": splits.splits_of(session, owner),
         "profile": {
             "names": list(names),
             "accounts": owner_actions.own_accounts(session, owner),
