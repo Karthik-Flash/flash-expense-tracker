@@ -35,6 +35,15 @@
 
         </activity>
 
+        <!-- Lightweight native modal sheet for instant debit notification categorisation (zero WebView). -->
+        <activity
+            android:name=".QuickCategoriseActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:launchMode="singleInstance"
+            android:theme="@style/AppTheme.QuickSheet" />
+
         <!-- 5F (D-146): an export in the cache, shared through the Android share sheet. -->
         <provider
             android:name="androidx.core.content.FileProvider"

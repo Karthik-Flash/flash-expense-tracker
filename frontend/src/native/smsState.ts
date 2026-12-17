@@ -51,6 +51,10 @@ export interface SmsStatus {
   pendingActions?: number
   /** UpgradePhase 1: total structured events recorded in permanent uploaded_events ledger. */
   uploadedCount?: number
+  /** UpgradePhase 2: true when Android Notification Access is granted for FlashNotificationListener. */
+  notificationAccess?: boolean
+  /** UpgradePhase 2: true when FlashNotificationListener is actively bound by Android. */
+  notificationListenerConnected?: boolean
 }
 
 export const NOT_NATIVE: SmsStatus = {

@@ -258,22 +258,72 @@ class FlashSmsPlugin : Plugin() {
         }
     }
 
-    /** Sync a compact learned merchant/VPA -> (name, category) map for instant offline notifications. */
+    /** Sync compact learned merchant/VPA map and category list for instant offline notifications & QuickCategoriseActivity. */
     @PluginMethod
     fun syncMerchantCache(call: PluginCall) {
-        val raw = call.getArray("entries") ?: return call.resolve()
-        val entries = ArrayList<CachedMerchant>(raw.length())
-        for (i in 0 until raw.length()) {
-            val obj = raw.optJSONObject(i) ?: continue
-            val key = obj.optString("key", "").trim()
-            val name = obj.optString("name", "").trim()
-            if (key.isEmpty() || name.isEmpty()) continue
-            val cat = obj.optString("category", "").takeIf { it.isNotEmpty() }
-            val catName = obj.optString("categoryName", "").takeIf { it.isNotEmpty() }
-            entries.add(CachedMerchant(key, name, cat, catName))
+        val queue = SmsQueue(context)
+        val raw = call.getArray("entries")
+        var cachedCount = 0
+        if (raw != null) {
+            val entries = ArrayList<CachedMerchant>(raw.length())
+            for (i in 0 until raw.length()) {
+                val obj = raw.optJSONObject(i) ?: continue
+                val key = obj.optString("key", "").trim()
+                val name = obj.optString("name", "").trim()
+                if (key.isEmpty() || name.isEmpty()) continue
+                val cat = obj.optString("category", "").takeIf { it.isNotEmpty() }
+                val catName = obj.optString("categoryName", "").takeIf { it.isNotEmpty() }
+                entries.add(CachedMerchant(key, name, cat, catName))
+            }
+            queue.replaceMerchantCache(entries)
+            cachedCount = entries.size
         }
-        SmsQueue(context).replaceMerchantCache(entries)
-        call.resolve(JSObject().put("cached", entries.size))
+        val rawCats = call.getArray("categories")
+        var catCount = 0
+        if (rawCats != null) {
+            val cats = ArrayList<CachedCategory>(rawCats.length())
+            for (i in 0 until rawCats.length()) {
+                val obj = rawCats.optJSONObject(i) ?: continue
+                val slug = obj.optString("slug", "").trim()
+                val name = obj.optString("name", "").trim()
+                if (slug.isEmpty() || name.isEmpty()) continue
+                cats.add(CachedCategory(slug, name))
+            }
+            if (cats.isNotEmpty()) {
+                queue.replaceCategoryCache(cats)
+                catCount = cats.size
+            }
+        }
+        call.resolve(JSObject().put("cached", cachedCount).put("categories", catCount))
+    }
+
+    /** UpgradePhase 2: NotificationListenerService status + Settings launcher + OEM rebind. */
+    @PluginMethod
+    fun notificationAccessStatus(call: PluginCall) {
+        val enabled = FlashNotificationListener.isEnabled(context)
+        call.resolve(
+            JSObject()
+                .put("enabled", enabled)
+                .put("connected", FlashNotificationListener.connected),
+        )
+    }
+
+    @PluginMethod
+    fun openNotificationAccess(call: PluginCall) {
+        val opened = start(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) ||
+            start(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+        call.resolve(JSObject().put("opened", opened))
+    }
+
+    @PluginMethod
+    fun requestListenerRebind(call: PluginCall) {
+        val requested = FlashNotificationListener.requestRebind(context)
+        call.resolve(
+            JSObject()
+                .put("requested", requested)
+                .put("enabled", FlashNotificationListener.isEnabled(context))
+                .put("connected", FlashNotificationListener.connected),
+        )
     }
 
     /** "Copy diagnostics": the status and the last 100 events. Codes and counts only. */
@@ -302,6 +352,8 @@ class FlashSmsPlugin : Plugin() {
             put("permission", state("sms"))
             put("notifications", if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) (if (Notify.allowed(context)) "granted" else "denied") else state("notifications"))
             put("instantNotifyReady", Notify.allowed(context))
+            put("notificationAccess", FlashNotificationListener.isEnabled(context))
+            put("notificationListenerConnected", FlashNotificationListener.connected)
             put("parserVersion", parserVersion)
             put("connected", store.connected)
             store.user?.let { put("user", it) }

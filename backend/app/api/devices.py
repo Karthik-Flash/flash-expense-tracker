@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -45,7 +45,7 @@ from app.models import (
 from app.pipeline import owner_actions, version
 from app.pipeline.dedupe import content_hash
 from app.pipeline.owner_actions import ActionError
-from app.pipeline.recompute import owner_lock
+from app.pipeline.recompute import owner_lock, recompute
 from app.pipeline.store import Counts, ingest, ingest_event, parser_versions
 
 router = APIRouter(prefix="/api/v1")
@@ -57,7 +57,8 @@ MAX_BODY_BYTES = 2048
 SMS_SOURCES = ("sms_backup", SOURCE)  # where the newest SMS the server has comes from
 Status = Literal["stored", "duplicate", "refused_not_bank", "refused_filtered"]
 EventStatus = Literal["stored", "merged", "duplicate"]
-QuickAction = Literal["payback_yes", "payback_no"]
+QuickAction = Literal["payback_yes", "payback_no", "set_category", "ignore"]
+QuickScope = Literal["merchant", "txn", "transaction"]
 QUICK_TO_CREDIT = {"payback_yes": "paid_back", "payback_no": "not_paid_back"}
 
 
@@ -198,6 +199,16 @@ class StructuredEvent(BaseModel):
     received_at_utc: AwareDatetime
     hints: list[str] = Field(default_factory=list, max_length=10)
     quick_action: QuickAction | None = None
+    quick_category: str | None = Field(default=None, max_length=40)
+    quick_scope: QuickScope | None = None
+
+    @model_validator(mode="after")
+    def validate_quick_category(self) -> "StructuredEvent":
+        if self.quick_action == "set_category" and (
+            not self.quick_category or self.quick_category not in CATEGORIES
+        ):
+            raise ValueError("quick_category must be a known category slug")
+        return self
 
 
 class EventBatch(BaseModel):
@@ -211,6 +222,44 @@ class QuickActionBody(BaseModel):
 
     client_event_hash: str = Field(min_length=16, max_length=64)
     action: QuickAction
+    category: str | None = Field(default=None, max_length=40)
+    scope: QuickScope | None = None
+
+    @model_validator(mode="after")
+    def validate_category(self) -> "QuickActionBody":
+        if self.action == "set_category" and (not self.category or self.category not in CATEGORIES):
+            raise ValueError("category must be a known category slug")
+        return self
+
+
+def _apply_quick_action(
+    session: Session,
+    owner: uuid.UUID,
+    txn_id: int,
+    action: QuickAction,
+    category: str | None,
+    scope: QuickScope | None,
+) -> None:
+    if action in QUICK_TO_CREDIT:
+        txn = session.get(Transaction, txn_id)
+        if txn is not None and txn.direction == "credit":
+            owner_actions.answer_credit(session, owner, txn_id, QUICK_TO_CREDIT[action], "app")
+        return
+    if action == "ignore":
+        owner_actions.ignore_transaction(session, owner, txn_id, "app")
+        return
+    if action == "set_category":
+        if not category or category not in CATEGORIES:
+            raise ActionError("invalid", "unknown category")
+        target_scope = "merchant" if scope == "merchant" else "transaction"
+        if target_scope == "merchant":
+            if session.get(TxnDerived, txn_id) is None:
+                recompute(session, owner, trigger="import")
+            derived = session.get(TxnDerived, txn_id)
+            txn = session.get(Transaction, txn_id)
+            if derived is None or not derived.merchant_key or not (txn and txn.counterparty_raw):
+                target_scope = "transaction"
+        owner_actions.set_category(session, owner, txn_id, category, target_scope, "app")
 
 
 @router.post("/ingest/transactions")
@@ -271,9 +320,9 @@ def ingest_transactions(
             if status in ("stored", "merged"):
                 any_change = True
             created |= dict.fromkeys(counts.new_ids[made_before:], e.client_event_hash)
-            if e.quick_action and txn_id is not None and e.direction == "credit":
-                owner_actions.answer_credit(
-                    session, owner, txn_id, QUICK_TO_CREDIT[e.quick_action], "app"
+            if e.quick_action and txn_id is not None:
+                _apply_quick_action(
+                    session, owner, txn_id, e.quick_action, e.quick_category, e.quick_scope
                 )
                 any_change = True
             counts.read += 1
@@ -316,8 +365,8 @@ def ingest_actions(
         )
         if ev is None or ev.transaction_id is None:
             raise ActionError("not_found", "no such event")
-        owner_actions.answer_credit(
-            session, owner, ev.transaction_id, QUICK_TO_CREDIT[body.action], "app"
+        _apply_quick_action(
+            session, owner, ev.transaction_id, body.action, body.category, body.scope
         )
         device.last_seen_at = datetime.now(UTC)
         return {"transaction_id": ev.transaction_id, "action": body.action}

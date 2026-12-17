@@ -145,6 +145,25 @@ object Notify {
                 "Not paid back",
                 quickActionIntent(context, activeHash, NotificationActionReceiver.PAYBACK_NO, notifId, 2),
             )
+        } else if (event.direction == "debit") {
+            builder.addAction(
+                0,
+                "Categorise",
+                quickCategoriseIntent(
+                    context = context,
+                    eventHash = activeHash,
+                    notifId = notifId,
+                    amountPaise = event.amountPaise,
+                    payeeName = name,
+                    counterpartyRaw = mergedRawPayee,
+                    currentCategory = cached?.categorySlug,
+                ),
+            )
+            builder.addAction(
+                0,
+                "Ignore",
+                quickActionIntent(context, activeHash, NotificationActionReceiver.IGNORE, notifId, 2),
+            )
         }
 
         return try {
@@ -178,6 +197,13 @@ object Notify {
                 if (p.paidBackQuestion && !hash.isNullOrBlank()) {
                     n.addAction(0, "Paid back", quickActionIntent(context, hash, NotificationActionReceiver.PAYBACK_YES, notifId, 1))
                     n.addAction(0, "Not paid back", quickActionIntent(context, hash, NotificationActionReceiver.PAYBACK_NO, notifId, 2))
+                } else if (p.direction == "debit" && !hash.isNullOrBlank()) {
+                    n.addAction(
+                        0,
+                        "Categorise",
+                        quickCategoriseIntent(context, hash, notifId, p.amountPaise, p.name, p.name, p.category),
+                    )
+                    n.addAction(0, "Ignore", quickActionIntent(context, hash, NotificationActionReceiver.IGNORE, notifId, 2))
                 } else {
                     n.addAction(0, "Change category", open(context, p, "category"))
                 }
@@ -199,6 +225,32 @@ object Notify {
         } catch (_: SecurityException) {
             0
         }
+    }
+
+    private fun quickCategoriseIntent(
+        context: Context,
+        eventHash: String,
+        notifId: Int,
+        amountPaise: Long,
+        payeeName: String?,
+        counterpartyRaw: String?,
+        currentCategory: String?,
+    ): PendingIntent {
+        val intent = Intent(context, QuickCategoriseActivity::class.java)
+            .setAction("app.flashexpense.android.QUICK_CAT_$notifId")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(QuickCategoriseActivity.EXTRA_EVENT_HASH, eventHash)
+            .putExtra(QuickCategoriseActivity.EXTRA_NOTIF_ID, notifId)
+            .putExtra(QuickCategoriseActivity.EXTRA_AMOUNT_PAISE, amountPaise)
+            .putExtra(QuickCategoriseActivity.EXTRA_PAYEE_NAME, payeeName)
+            .putExtra(QuickCategoriseActivity.EXTRA_COUNTERPARTY_RAW, counterpartyRaw)
+            .putExtra(QuickCategoriseActivity.EXTRA_CURRENT_CATEGORY, currentCategory)
+        return PendingIntent.getActivity(
+            context,
+            notifId + 1,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     private fun quickActionIntent(

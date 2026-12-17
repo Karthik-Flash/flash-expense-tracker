@@ -314,6 +314,13 @@ def set_category(
     session.flush()
 
 
+def ignore_transaction(session: Session, owner_id: uuid.UUID, txn_id: int, source: str) -> None:
+    """Mark one transaction as ignored (used by notification quick actions)."""
+    _transaction(session, owner_id, txn_id)
+    _role(session, owner_id, txn_id, "ignored", source, scope=ONE)
+    session.flush()
+
+
 def answer_credit(
     session: Session, owner_id: uuid.UUID, txn_id: int, answer: str | None, source: str
 ) -> None:

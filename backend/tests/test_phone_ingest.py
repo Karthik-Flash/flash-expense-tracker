@@ -668,6 +668,119 @@ def test_cross_source_notification_and_sms_enriches_human_name_both_orders(
         assert d_b.display_name == "Test Person Beta" and d_b.merchant_key == "vpa:*0009@ybl"
 
 
+def test_quick_categorise_and_ignore_via_ingest_and_actions_with_isolation(
+    client, db_engine, token
+) -> None:
+    """Milestone 2: debit quick_action set_category (merchant & txn) + ignore + isolation."""
+    import uuid
+
+    from app.models import Party, TxnDerived
+
+    # 1. Invalid category slug is rejected with 422 on both endpoints
+    bad_ev = _event("c1" + "0" * 62, quick_action="set_category") | {
+        "quick_category": "not_a_real_slug",
+        "quick_scope": "merchant",
+    }
+    assert _upload_events(client, token, bad_ev).status_code == 422
+
+    # 2. Attached set_category with scope="merchant" sets Party.category + TxnDerived.category
+    ev_cat = _event(
+        "c1" + "1" * 62,
+        direction="debit",
+        amount_paise=14500,
+        counterparty="LOCAL BAKERY SHOP",
+        reference="612300000951",
+        utr_norm="612300000951",
+        when=WHEN + timedelta(days=8),
+        quick_action="set_category",
+    ) | {"quick_category": "food_drinks", "quick_scope": "merchant"}
+    ans = _upload_events(client, token, ev_cat).json()
+    (created,) = ans["new_transactions"]
+    assert created["category"] == "food_drinks"
+    with sessionmaker(db_engine)() as s:
+        parties = s.scalars(select(Party).where(Party.category == "food_drinks")).all()
+        assert len(parties) == 1
+
+    # 3. Post-upload POST /api/v1/ingest/actions: set_category (txn) + ignore + Idempotency-Key
+    ev_post = _event(
+        "c1" + "2" * 62,
+        direction="debit",
+        amount_paise=8900,
+        counterparty="QUICK MART",
+        reference="612300000952",
+        utr_norm="612300000952",
+        when=WHEN + timedelta(days=8, minutes=5),
+    )
+    post_txn_id = _upload_events(client, token, ev_post).json()["new_transactions"][0]["id"]
+
+    # Bad category slug -> 422
+    assert (
+        client.post(
+            "/api/v1/ingest/actions",
+            headers={"Authorization": f"Bearer {token}", "Idempotency-Key": str(uuid.uuid4())},
+            json={
+                "client_event_hash": "c1" + "2" * 62,
+                "action": "set_category",
+                "category": "bogus",
+                "scope": "txn",
+            },
+        ).status_code
+        == 422
+    )
+
+    op1 = str(uuid.uuid4())
+    r1 = client.post(
+        "/api/v1/ingest/actions",
+        headers={"Authorization": f"Bearer {token}", "Idempotency-Key": op1},
+        json={
+            "client_event_hash": "c1" + "2" * 62,
+            "action": "set_category",
+            "category": "groceries",
+            "scope": "txn",
+        },
+    )
+    r1_dup = client.post(
+        "/api/v1/ingest/actions",
+        headers={"Authorization": f"Bearer {token}", "Idempotency-Key": op1},
+        json={
+            "client_event_hash": "c1" + "2" * 62,
+            "action": "set_category",
+            "category": "groceries",
+            "scope": "txn",
+        },
+    )
+    assert r1.status_code == r1_dup.status_code == 200 and r1.json() == r1_dup.json()
+
+    # Another user's device token cannot categorise or ignore User A's transaction
+    token_b = register(client, "user-b").json()["token"]
+    assert (
+        client.post(
+            "/api/v1/ingest/actions",
+            headers={"Authorization": f"Bearer {token_b}", "Idempotency-Key": str(uuid.uuid4())},
+            json={
+                "client_event_hash": "c1" + "2" * 62,
+                "action": "ignore",
+            },
+        ).status_code
+        == 404
+    )
+
+    # User A ignores the transaction
+    r_ign = client.post(
+        "/api/v1/ingest/actions",
+        headers={"Authorization": f"Bearer {token}", "Idempotency-Key": str(uuid.uuid4())},
+        json={"client_event_hash": "c1" + "2" * 62, "action": "ignore"},
+    )
+    assert r_ign.status_code == 200
+    with sessionmaker(db_engine)() as s:
+        from app.api import ops
+
+        owner_a = s.scalar(select(Transaction.owner_id).where(Transaction.id == post_txn_id))
+        ops.ensure_fresh(s, owner_a)
+        d = s.get(TxnDerived, post_txn_id)
+        assert d.role == "ignored" and d.role_basis == "owner"
+
+
 def test_quick_actions_atomic_and_device_endpoint_with_isolation(client, db_engine, token) -> None:
     import uuid
 
