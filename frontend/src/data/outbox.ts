@@ -837,6 +837,82 @@ export const actions = {
   deleteOwnAccount(id: number, label: string): NewOp {
     return { kind: `Remove account: ${label}`, item: label, choice: 'Removed', method: 'DELETE', path: `/profile/accounts/${id}`, body: null, targets: {} }
   },
+  /** UpgradePhase 3 (D-173): owner UPI VPA and offline-safe single-player bill splits. */
+  setUpiVpa(upiVpa: string | null): NewOp {
+    const clean = upiVpa?.trim().toLowerCase() || ''
+    return {
+      kind: 'UPI ID',
+      item: 'Your UPI ID',
+      choice: clean || 'Cleared',
+      method: 'PUT',
+      path: '/profile/settings',
+      body: { upi_vpa: clean },
+      targets: { settings: true },
+    }
+  },
+  saveSplit(
+    txnId: number,
+    item: string,
+    body: {
+      mode: 'equal' | 'itemized'
+      owner_share_paise: number
+      note: string | null
+      shares: { participant_name: string; share_paise: number; person_id?: string | null }[]
+    },
+  ): NewOp {
+    const n = body.shares.length + 1
+    return {
+      kind: 'Split bill',
+      item,
+      choice: body.mode === 'equal' ? `Split ${n} ways` : `Split (${body.shares.length} friends)`,
+      method: 'PUT',
+      path: `/transactions/${txnId}/split`,
+      body,
+      targets: { txns: [txnId] },
+    }
+  },
+  deleteSplit(txnId: number, item: string): NewOp {
+    return {
+      kind: 'Remove split',
+      item,
+      choice: 'Split removed',
+      method: 'DELETE',
+      path: `/transactions/${txnId}/split`,
+      body: null,
+      targets: { txns: [txnId] },
+    }
+  },
+  settleShare(
+    splitId: number,
+    shareId: number,
+    txnId: number,
+    friendName: string,
+    opts?: { settled_paise?: number; settled_txn_id?: number | null },
+  ): NewOp {
+    const body: Record<string, number> = {}
+    if (opts?.settled_paise !== undefined) body.settled_paise = opts.settled_paise
+    if (opts?.settled_txn_id) body.settled_txn_id = opts.settled_txn_id
+    return {
+      kind: `Settled: ${friendName}`,
+      item: friendName,
+      choice: opts?.settled_txn_id ? 'Settled (linked payback)' : 'Settled',
+      method: 'PUT',
+      path: `/splits/${splitId}/shares/${shareId}/settle`,
+      body,
+      targets: { txns: [txnId] },
+    }
+  },
+  unsettleShare(splitId: number, shareId: number, txnId: number, friendName: string): NewOp {
+    return {
+      kind: `Unsettle: ${friendName}`,
+      item: friendName,
+      choice: 'Marked unpaid',
+      method: 'DELETE',
+      path: `/splits/${splitId}/shares/${shareId}/settle`,
+      body: null,
+      targets: { txns: [txnId] },
+    }
+  },
 }
 
 /** Optimistic manual transactions waiting in the outbox (visible offline before Render sync). */

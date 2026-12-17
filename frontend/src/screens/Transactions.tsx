@@ -5,11 +5,13 @@ import { actions, creditMark, deletedTxnIds, discard, enqueue, isStuck, markFor,
 import { OpSheet } from './Sync.tsx'
 import { usePeople, useSnapshot } from '../data/store.ts'
 import { currentMonth, dayKey, dayLabel, fullLabel, txnClockTime } from '../lib/dates.ts'
+import { rupees } from '../lib/money.ts'
 import { provisionalTxn, takeCategoryOpen } from '../provisional.ts'
 import { useNav } from '../state.tsx'
 import { Button, CategoryTile, Empty, Freshness, Icon, Loaded, Money, MonthSwitcher, RowButton, Section, Sheet } from '../ui.tsx'
 import { asksPaidBack, countsInSpent, inCategory, investmentTag, labelName, leftFor, matches, monthTxns, partyWord, paybackLines, personKey, senderOfCredit } from './derive.ts'
 import { isCredit, nameOf, roleText, subtitle } from './common.ts'
+import { SplitView } from './Split.tsx'
 
 export function Transactions() {
   const { view, month, replace } = useNav()
@@ -107,6 +109,7 @@ export function TxnList({ txns, title, empty = 'No transactions.' }: { txns: Txn
   const { ops } = useOutbox()
   // A deep link to a transaction that is not in this list finds it in the whole snapshot.
   const all = load.status === 'ready' ? load.data.transactions : []
+  const splitByTxn = new Map((load.status === 'ready' ? (load.data.splits ?? []) : []).map((sp) => [sp.transaction_id, sp]))
   // 5G-A: a payment a notification just announced is not in the phone's copy yet: its sheet
   // opens from the notification's basics until the refresh brings the full row.
   const current = view.txn === null ? undefined : (txns.find((t) => t.id === view.txn) ?? all.find((t) => t.id === view.txn) ?? provisionalTxn(view.txn))
@@ -148,6 +151,8 @@ export function TxnList({ txns, title, empty = 'No transactions.' }: { txns: Txn
             const label = mark.label ? (mark.label.choice === 'No label' ? '' : mark.label.choice) : t.label?.name
             const note = pendingCreate ? markText(pendingCreate) : [mark.category, mark.label, mark.counted, mark.failed].map((m) => m && markText(m)).find(Boolean)
             const clock = txnClockTime(t.time_utc, { timeInferred: t.time_inferred, statement: t.statement })
+            const sp = splitByTxn.get(t.id)
+            const splitTag = sp ? (sp.pending_paise > 0 ? `Split · ${rupees(sp.pending_paise)} owed` : 'Split · Settled') : ''
             return (
             <RowButton key={t.id} onClick={() => { if (t.id > 0) open({ txn: t.id }) }}>
               <CategoryTile slug={shown.category} />
@@ -158,6 +163,7 @@ export function TxnList({ txns, title, empty = 'No transactions.' }: { txns: Txn
                   {title && `${dayLabel(t.time_utc)} · `}
                   {clock && `${clock} · `}
                   {subtitle(shown)}
+                  {splitTag && ` · ${splitTag}`}
                   {investmentTag(t) && ` · ${investmentTag(t)}`}
                   {label && ` · ${label}`}
                   {note && ` · ${note}`}
@@ -179,7 +185,7 @@ export function TxnList({ txns, title, empty = 'No transactions.' }: { txns: Txn
   )
 }
 
-type Step = { kind: 'detail' } | { kind: 'category' } | { kind: 'scope'; slug: string } | { kind: 'label' }
+type Step = { kind: 'detail' } | { kind: 'category' } | { kind: 'scope'; slug: string } | { kind: 'label' } | { kind: 'split' }
 
 function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
   // "Change category" on a payment notification opens at the category list (5B-2, D-142).
@@ -202,6 +208,7 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
   // 5B-1 (D-134): a credit from a person asks "Paid back?"; a payment lists its paybacks.
   const sender = load.status === 'ready' ? senderOfCredit(txn, load.data.todo) : undefined
   const paybacks = load.status === 'ready' && txn.direction === 'debit' ? paybackLines(txn, load.data, nameOf) : []
+  const txnSplit = load.status === 'ready' ? (load.data.splits ?? []).find((sp) => sp.transaction_id === txn.id) : undefined
   const left = load.status === 'ready' ? leftFor(txn, load.data.todo) : undefined
   // Not a payment (D-103) as it will be once a waiting action syncs.
   const pendingCount = mark.counted && mark.counted.kind !== 'Looks right' ? mark.counted : undefined
@@ -237,6 +244,16 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
             <Item term="Counted" value={mark.counted ? mark.counted.choice : roleText(txn)} mark={mark.counted} />
             <Item term="Category" value={category} mark={mark.category} />
             <Item term="Label" value={label} mark={mark.label} />
+            {txnSplit && (
+              <Item
+                term="Split"
+                value={
+                  txnSplit.pending_paise > 0
+                    ? `${rupees(txnSplit.pending_paise, true)} owed · ${txnSplit.shares.length} ${txnSplit.shares.length === 1 ? 'friend' : 'friends'}`
+                    : `Settled · ${txnSplit.shares.length} ${txnSplit.shares.length === 1 ? 'friend' : 'friends'}`
+                }
+              />
+            )}
             {person && (
               <Item
                 term={partyWord(txn, person)}
@@ -278,6 +295,11 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
           <div className="mt-5 grid grid-cols-2 gap-2">
             <Button onClick={() => setStep({ kind: 'category' })} disabled={!counts}>Change category</Button>
             <Button onClick={() => setStep({ kind: 'label' })}>Label</Button>
+            {txn.direction === 'debit' && txn.id > 0 && (
+              <Button className="col-span-2" kind={txnSplit ? 'primary' : 'plain'} onClick={() => setStep({ kind: 'split' })}>
+                {txnSplit ? `Manage split (${txnSplit.pending_paise > 0 ? `${rupees(txnSplit.pending_paise, true)} owed` : 'Settled'})` : 'Split bill'}
+              </Button>
+            )}
           </div>
           {!counts && <p className="mt-2 text-xs text-muted">Only spending has a category to change.</p>}
           <div className="mt-2 flex flex-wrap justify-end gap-x-3">
@@ -305,6 +327,7 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
           </div>
         </div>
       )}
+      {step.kind === 'split' && <SplitView txn={txn} split={txnSplit} onBack={() => setStep({ kind: 'detail' })} />}
       {step.kind === 'category' && (
         <ul aria-label="Categories" className="divide-y divide-line">
           {cats.map((c) => (

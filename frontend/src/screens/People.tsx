@@ -23,6 +23,7 @@ import type { PersonStep } from '../view.ts'
 import { isCredit, nameOf, subtitle } from './common.ts'
 import { countsInSpent, labelName, personKey, topCategories } from './derive.ts'
 import { AnswerButtons, type AnswerKey } from './Answers.tsx'
+import { PersonSplitsSection } from './Split.tsx'
 import { Pending } from './Transactions.tsx'
 
 const ROLE_NAME: Record<PersonRole, string> = { friend: 'Friend', income: 'Family', ignore: 'Ignore', none: 'Not answered yet' }
@@ -70,7 +71,12 @@ export function PersonSheet({ personKey, act, onClose }: { personKey: string; ac
 
   return (
     <Sheet title={title} onClose={onClose}>
-      {step.kind === 'detail' && load.status === 'ready' && <PersonActions p={p} title={title} snapshot={load.data} />}
+      {step.kind === 'detail' && load.status === 'ready' && (
+        <>
+          <PersonSplitsSection personKey={p.key} personName={title} snapshot={load.data} />
+          <PersonActions p={p} title={title} snapshot={load.data} />
+        </>
+      )}
       {step.kind === 'detail' && (
         <div className="px-4 py-4 text-sm">
           {mark && (

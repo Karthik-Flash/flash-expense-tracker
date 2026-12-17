@@ -175,9 +175,39 @@ export interface PaybackLink {
   status: 'linked' | 'candidate'
 }
 
-/** The owner's settings (D-136). */
+/** The owner's settings (D-136, D-173). */
 export interface Settings {
   count_investments_in_spent: boolean
+  upi_vpa?: string | null
+}
+
+/** One friend's owed share in a single-player bill split (UpgradePhase 3, D-173). */
+export interface SplitShare {
+  id: number
+  party_id: number | null
+  person_id: string | null
+  participant_name: string
+  share_paise: number
+  settled_paise: number
+  pending_paise: number
+  settled_txn_id: number | null
+  status: 'pending' | 'partial' | 'settled'
+}
+
+/** A single-player bill split attached to one debit transaction (UpgradePhase 3, D-173). */
+export interface Split {
+  id: number
+  transaction_id: number
+  mode: 'equal' | 'itemized'
+  total_paise: number
+  owner_share_paise: number
+  owed_total_paise: number
+  settled_total_paise: number
+  pending_paise: number
+  note: string | null
+  created_at: string | null
+  updated_at: string | null
+  shares: SplitShare[]
 }
 
 /** A possible transfer between two of the owner's accounts, same amount, no shared reference
@@ -256,6 +286,8 @@ export interface Snapshot {
   }
   /** Payback links (D-134). Absent before 5B-1. */
   paybacks?: PaybackLink[]
+  /** Single-player bill splits (UpgradePhase 3, D-173). Absent before Phase 3. */
+  splits?: Split[]
   /** Phones that upload bank SMS (5A, D-122). Absent before 5A. */
   devices?: Device[]
   /** When the newest SMS the server has arrived: where a first scan starts (5A). */

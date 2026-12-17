@@ -13,6 +13,7 @@ import { nameOf } from './common.ts'
 import { identifiersText, investedLine, isPersonTxn, monthData, monthTxns, personKey } from './derive.ts'
 import { FirstRun } from './BankSms.tsx'
 import { Ring } from './Ring.tsx'
+import { OwedSplitsBanner } from './Split.tsx'
 import { TxnList } from './Transactions.tsx'
 
 export function Home() {
@@ -236,7 +237,14 @@ export function CategoryDetail({ slug, name }: { slug: string; name?: string }) 
           if (people && name !== undefined) {
             return <PersonView name={heading} row={person} txns={txns.filter((t) => isPersonTxn(t) && personKey(t) === name)} />
           }
-          if (people) return <Ledger rows={m?.people ?? []} />
+          if (people) {
+            return (
+              <>
+                <OwedSplitsBanner snapshot={snap} />
+                <Ledger rows={m?.people ?? []} />
+              </>
+            )
+          }
           if (name !== undefined) return <TxnList txns={txns.filter((t) => t.category === slug && nameOf(t) === name)} />
           return <Merchants rows={m?.merchants[slug] ?? []} slug={slug} />
         }}

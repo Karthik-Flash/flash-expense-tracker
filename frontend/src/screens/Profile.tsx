@@ -3,6 +3,7 @@ import { useState } from 'react'
 import type { OwnAccountItem } from '../api/types.ts'
 import { actions, enqueue, useOutbox } from '../data/outbox.ts'
 import { useSnapshot } from '../data/store.ts'
+import { cleanVpa, currentUpiVpa, isValidVpa } from '../lib/splits.ts'
 import { Button, Sheet } from '../ui.tsx'
 import { Pending } from './Transactions.tsx'
 
@@ -20,9 +21,12 @@ export function ProfileSheet({ onClose }: { onClose: () => void }) {
   const saved = waiting ? (waiting.body as { names: string[] }).names : (load.status === 'ready' ? (load.data.profile?.names ?? []) : [])
   const accounts: OwnAccountItem[] = load.status === 'ready' ? (load.data.profile?.accounts ?? []) : []
   const acctOps = ops.filter((o) => o.path.startsWith('/profile/accounts') && o.state !== 'failed')
+  const savedVpa = currentUpiVpa(load.status === 'ready' ? load.data.profile?.settings?.upi_vpa : null, ops)
+  const vpaOp = ops.filter((o) => o.path === '/profile/settings' && o.state !== 'failed' && typeof (o.body as { upi_vpa?: unknown })?.upi_vpa === 'string').at(-1)
 
   const [names, setNames] = useState<string[]>(saved)
   const [draft, setDraft] = useState('')
+  const [vpaInput, setVpaInput] = useState(savedVpa ?? '')
   const [bank, setBank] = useState('HDFC')
   const [kind, setKind] = useState<'bank' | 'credit_card'>('bank')
   const [last4, setLast4] = useState('')
@@ -35,12 +39,40 @@ export function ProfileSheet({ onClose }: { onClose: () => void }) {
   const cleanLast4 = last4.replace(/\D/g, '').slice(0, 4)
   const resolvedLabel = acctLabel.trim() || `${bank} ${kind === 'credit_card' ? 'Card' : 'Account'} ${cleanLast4}`
   const canAddAccount = cleanLast4.length === 4 && resolvedLabel.length >= 2
+  const vpaClean = cleanVpa(vpaInput)
+  const vpaValid = !vpaClean || isValidVpa(vpaClean)
+  const vpaChanged = vpaClean !== (savedVpa ?? '')
   const field = 'min-h-11 w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink'
 
   return (
     <Sheet title="Your profile & accounts" onClose={onClose}>
       <div className="space-y-5 px-4 py-4 text-sm">
-        <section className="space-y-3">
+        <section className="space-y-2.5">
+          <h3 className="text-xs font-medium text-muted">Your UPI ID (for bill splits)</h3>
+          <p className="text-muted">Included on WhatsApp bill-split links so friends can tap once to pay you via GPay, PhonePe, or Paytm.</p>
+          <form
+            className="flex flex-wrap items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!vpaValid || !vpaChanged) return
+              void enqueue(actions.setUpiVpa(vpaClean || null))
+            }}
+          >
+            <input
+              value={vpaInput}
+              onChange={(e) => setVpaInput(e.target.value)}
+              placeholder="name@okhdfcbank"
+              autoCapitalize="none"
+              autoCorrect="off"
+              className={`${field} flex-1`}
+            />
+            <Button type="submit" kind="primary" disabled={!vpaValid || !vpaChanged}>Save</Button>
+          </form>
+          {!vpaValid && <p className="text-xs text-danger">Enter a valid UPI ID like name@okhdfcbank.</p>}
+          {vpaOp && <Pending op={vpaOp} />}
+        </section>
+
+        <section className="space-y-3 border-t border-line pt-4">
           <h3 className="text-xs font-medium text-muted">Your bank accounts & cards</h3>
           <p className="text-muted">Add your own accounts and credit cards (last 4 digits) so transfers between your accounts and card bill payments are detected automatically.</p>
           {accounts.length > 0 && (
