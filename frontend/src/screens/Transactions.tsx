@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 
 import type { CreditAnswer, Sender, Txn } from '../api/types.ts'
-import { actions, creditMark, discard, enqueue, isStuck, markFor, markText, personMark, retry, senderMark, shownName, STUCK_MS, timing, undo, useOutbox, waitingLabels, type Op } from '../data/outbox.ts'
+import { actions, creditMark, deletedTxnIds, discard, enqueue, isStuck, markFor, markText, pendingManualTxns, personMark, retry, senderMark, shownName, STUCK_MS, timing, undo, useOutbox, waitingLabels, type Op } from '../data/outbox.ts'
 import { OpSheet } from './Sync.tsx'
 import { usePeople, useSnapshot } from '../data/store.ts'
 import { currentMonth, dayKey, dayLabel, fullLabel } from '../lib/dates.ts'
@@ -12,7 +12,7 @@ import { asksPaidBack, countsInSpent, inCategory, investmentTag, labelName, left
 import { isCredit, nameOf, roleText, subtitle } from './common.ts'
 
 export function Transactions() {
-  const { view, month, replace } = useNav()
+  const { view, month, replace, open } = useNav()
   const [load, retry] = useSnapshot()
   const cats = load.status === 'ready' ? load.data.categories : []
   const labels = load.status === 'ready' ? load.data.labels : []
@@ -33,7 +33,19 @@ export function Transactions() {
             <button type="button" className="min-h-11 shrink-0 px-1 text-sm text-accent" onClick={() => replace({ who: null })}>Show all</button>
           </div>
         ) : (
-          <MonthSwitcher month={month} setMonth={(m) => replace({ month: m })} latest={currentMonth()} />
+          <div className="flex items-center justify-between pr-4">
+            <div className="min-w-0 flex-1">
+              <MonthSwitcher month={month} setMonth={(m) => replace({ month: m })} latest={currentMonth()} />
+            </div>
+            <button
+              type="button"
+              onClick={() => open({ sheet: 'add' })}
+              aria-label="Add manual payment"
+              className="flex min-h-11 shrink-0 items-center rounded-lg border border-line bg-surface px-3 text-sm font-medium text-accent"
+            >
+              + Add
+            </button>
+          </div>
         )}
         <Freshness />
       </div>
@@ -71,17 +83,27 @@ export function Transactions() {
         </div>
       </div>
       <Loaded load={load} retry={retry}>
-        {(s) => (
-          <TxnList
-            txns={(who ? s.transactions.filter((t) => personKey(t) === who) : monthTxns(s, month)).filter(
-              (t) =>
-                inCategory(t, view.category) &&
-                (view.label === null || t.label?.id === view.label) &&
-                matches(t, view.q),
-            )}
-            empty={view.q.trim() ? `No names match "${view.q.trim()}".` : undefined}
-          />
-        )}
+        {(s) => {
+          const gone = deletedTxnIds(ops)
+          const pending = who
+            ? []
+            : pendingManualTxns(ops, cats, labels)
+                .map((x) => x.txn)
+                .filter((t) => dayKey(t.time_utc).startsWith(month))
+          const base = who ? s.transactions.filter((t) => personKey(t) === who) : monthTxns(s, month)
+          const merged = [...pending, ...base.filter((t) => !gone.has(t.id))]
+          return (
+            <TxnList
+              txns={merged.filter(
+                (t) =>
+                  inCategory(t, view.category) &&
+                  (view.label === null || t.label?.id === view.label) &&
+                  matches(t, view.q),
+              )}
+              empty={view.q.trim() ? `No names match "${view.q.trim()}".` : undefined}
+            />
+          )
+        }}
       </Loaded>
     </>
   )
@@ -133,11 +155,12 @@ export function TxnList({ txns, title, empty = 'No transactions.' }: { txns: Txn
           {rows.map((t) => {
             // A choice waiting in the outbox shows on the row; the amount and totals do not move.
             const mark = markFor(ops, t)
+            const pendingCreate = t.id < 0 ? ops.find((o) => o.seq === -t.id) : undefined
             const shown = mark.category ? { ...t, category: mark.category.slug ?? t.category, category_name: mark.category.choice } : t
             const label = mark.label ? (mark.label.choice === 'No label' ? '' : mark.label.choice) : t.label?.name
-            const note = [mark.category, mark.label, mark.counted, mark.failed].map((m) => m && markText(m)).find(Boolean)
+            const note = pendingCreate ? markText(pendingCreate) : [mark.category, mark.label, mark.counted, mark.failed].map((m) => m && markText(m)).find(Boolean)
             return (
-            <RowButton key={t.id} onClick={() => open({ txn: t.id })}>
+            <RowButton key={t.id} onClick={() => { if (t.id > 0) open({ txn: t.id }) }}>
               <CategoryTile slug={shown.category} />
               <span className="min-w-[min(6rem,35vw)] flex-1">
                 <span className="block wrap-break-word">{nameOf(t)}</span>
@@ -268,6 +291,11 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
           </div>
           {!counts && <p className="mt-2 text-xs text-muted">Only spending has a category to change.</p>}
           <div className="mt-2 flex flex-wrap justify-end gap-x-3">
+            {txn.manual && (
+              <button type="button" className="min-h-11 px-1 text-sm text-danger" onClick={() => { save(actions.deleteManualTxn(txn, item)); onClose() }}>
+                Delete manual payment
+              </button>
+            )}
             {txn.check && !mark.counted && (
               <button type="button" className="min-h-11 px-1 text-sm text-accent" onClick={() => save(actions.looksRight(txn, item))}>
                 Looks right

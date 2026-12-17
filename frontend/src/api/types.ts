@@ -64,6 +64,8 @@ export interface Txn {
   generic?: boolean
   /** Read from the bank statement (4Z, D-120). */
   statement?: boolean
+  /** Added manually by the owner (UpgradePhase 2). */
+  manual?: boolean
   /** The category is a guess from the name (D-119): "Guessed from the name". */
   category_guessed?: boolean
   /** A generic row the owner has not checked yet: "Looks right" or "Not a payment". */
@@ -241,6 +243,7 @@ export interface Snapshot {
   /** "Your name as banks show it" (D-117). Absent before 4Z. Settings: 5B-1 (D-136). */
   profile?: {
     names: string[]
+    accounts?: OwnAccountItem[]
     settings?: Settings
     /** "Your rules" (D-149): parties with a default category. Absent before. */
     rules?: Rule[]
@@ -263,6 +266,16 @@ export interface Snapshot {
   categories: Category[]
   /** Everyone to name or join (4E); absent in a phone copy from before. */
   people?: Person[]
+}
+
+/** Own bank account or credit card managed in-app (UpgradePhase 2). */
+export interface OwnAccountItem {
+  id: number
+  label: string
+  bank: string | null
+  kind: 'bank_account' | 'credit_card' | 'wallet' | 'fd'
+  last4: string[]
+  source: string
 }
 
 /** "All payments to <name>" (D-149): a party's default category. */

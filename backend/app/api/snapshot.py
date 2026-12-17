@@ -275,6 +275,7 @@ def build(session, owner, caller: Caller | None = None, acct: dict | None = None
         "paybacks": paybacks(items, upi_ids(session, owner)),
         "profile": {
             "names": list(names),
+            "accounts": owner_actions.own_accounts(session, owner),
             "settings": owner_actions.owner_settings(session, owner),  # D-136
             "rules": owner_actions.category_rules(session, owner),  # D-149: Your rules
             "credit_answers": owner_actions.credit_answers(session, owner),  # D-149

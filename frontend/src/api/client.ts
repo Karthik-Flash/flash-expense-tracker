@@ -7,7 +7,7 @@ import type { AnalyticsAnswer, SnapshotAnswer } from './types.ts'
 /** One owner action as the outbox sends it (D-091). */
 export interface SendRequest {
   op_id: string
-  method: 'PUT' | 'POST' | 'DELETE'
+  method: 'PUT' | 'POST' | 'PATCH' | 'DELETE'
   path: string
   body: unknown
   /** More actions follow: the server may leave its recompute to the next read (D-094). */

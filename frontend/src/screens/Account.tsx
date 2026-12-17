@@ -23,7 +23,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
   return (
     <Sheet title="Settings" onClose={onClose}>
       <ul className="divide-y divide-line py-1 text-sm">
-        <li><button type="button" className={LINK} onClick={go('profile')}>Your name as banks show it</button></li>
+        <li><button type="button" className={LINK} onClick={go('profile')}>Your name & bank accounts</button></li>
         <li><button type="button" className={LINK} onClick={go('sms')}>{isNativeApp() ? 'Bank SMS on this phone' : 'Bank SMS and your phones'}</button></li>
         {admin && <li><button type="button" className={LINK} onClick={go('members')}>People who use Flash</button></li>}
         <li><button type="button" className={LINK} onClick={go('privacy')}>What Flash stores</button></li>

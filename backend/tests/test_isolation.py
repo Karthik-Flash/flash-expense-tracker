@@ -27,7 +27,13 @@ CASES: dict[tuple[str, str], tuple[object, bool]] = {
     ("GET", "/health/db"): (None, False),
     ("GET", "/api/v1/summary"): (None, True),
     ("GET", "/api/v1/transactions"): (None, True),
+    ("POST", "/api/v1/transactions"): (
+        {"direction": "debit", "amount_paise": 5000, "counterparty": "B Cash", "channel": "cash"},
+        True,
+    ),
     ("GET", "/api/v1/transactions/{txn_id}"): (None, False),
+    ("PATCH", "/api/v1/transactions/{txn_id}"): ({"amount_paise": 9900}, False),
+    ("DELETE", "/api/v1/transactions/{txn_id}"): (None, False),
     ("GET", "/api/v1/categories"): (None, True),
     ("GET", "/api/v1/labels"): (None, True),
     ("POST", "/api/v1/labels"): ({"name": "B Own Label"}, True),
@@ -46,6 +52,12 @@ CASES: dict[tuple[str, str], tuple[object, bool]] = {
     ("PUT", "/api/v1/transactions/{txn_id}/label"): ({"label_id": "A_LABEL_ID"}, False),
     ("DELETE", "/api/v1/transactions/{txn_id}/label"): (None, False),
     ("PUT", "/api/v1/profile/names"): ({"names": ["B Test Name"]}, True),
+    ("GET", "/api/v1/profile/accounts"): (None, True),
+    ("PUT", "/api/v1/profile/accounts"): (
+        {"label": "B Savings", "bank": "SBI", "kind": "bank", "last4": "9999"},
+        True,
+    ),
+    ("DELETE", "/api/v1/profile/accounts/{account_id}"): (None, False),
     ("PUT", "/api/v1/profile/settings"): ({"count_investments_in_spent": True}, True),  # 5B-1
     ("PUT", "/api/v1/people/{txn_id}/kind"): ({"kind": "self"}, False),
     ("DELETE", "/api/v1/people/{txn_id}/kind"): (None, False),
@@ -118,6 +130,11 @@ def two_users(client, data, db_engine, monkeypatch) -> dict:
     label = client.post("/api/v1/labels", headers=a | key(), json={"name": A_LABEL}).json()["id"]
     device = str(uuid.uuid4())
     client.post("/api/v1/devices", headers=a, json={"device_id": device, "name": "ALPHA PHONE"})
+    acct_id = client.put(
+        "/api/v1/profile/accounts",
+        headers=a | key(),
+        json={"label": "ALPHA HDFC", "bank": "HDFC", "kind": "bank", "last4": "1111"},
+    ).json()["result"]["account"]["id"]
     invite = client.post("/api/v1/invites", headers=a).json()["invite"]["id"]
     first = client.get("/api/v1/sync/snapshot", headers=a).json()["transactions"]
     named = next(t for t in first if t["direction"] == "debit" and t["display_name"])
@@ -134,9 +151,10 @@ def two_users(client, data, db_engine, monkeypatch) -> dict:
     return {
         "txn_id": txns[0], "txn_a": txns[0], "txn_b": txns[1], "A_TXN_2": txns[1],
         "sender_id": sender, "label_id": label, "A_LABEL_ID": label, "device_id": device,
+        "account_id": acct_id,
         "invite_id": invite, "party_id": snap["profile"]["rules"][0]["party_id"],
         "answer_key": answer_key, "answer_path": f"/api/v1/senders/{sender}",
-        "markers": [A_LABEL, device, "ALPHA PHONE", *senders],
+        "markers": [A_LABEL, device, "ALPHA PHONE", "ALPHA HDFC", *senders],
     }  # fmt: skip
 
 
@@ -154,7 +172,7 @@ def test_b_reaches_nothing_of_a_on_any_route(client, db_engine, two_users) -> No
     ids = two_users
     found = routes()
     assert found == set(CASES), f"routes without a case: {sorted(found - set(CASES))}"
-    assert len(found) == 49
+    assert len(found) == 55
     before = a_view(client)
     b = bearer(token(SUB_B))
     for (method, template), (body, own) in sorted(CASES.items()):

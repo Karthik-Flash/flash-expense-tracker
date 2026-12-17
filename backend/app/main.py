@@ -24,7 +24,7 @@ REQUEST_HEADERS = [
     "Idempotency-Key",
     "X-Defer-Recompute",
 ]
-METHODS = ["GET", "PUT", "POST", "DELETE"]
+METHODS = ["GET", "PUT", "POST", "PATCH", "DELETE"]
 EXPOSED = ["ETag"]
 
 

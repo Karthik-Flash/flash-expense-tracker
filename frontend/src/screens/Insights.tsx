@@ -30,6 +30,7 @@ export function Insights() {
       <Loaded load={load} retry={retry}>
         {(s) => {
           const names = s.profile?.names ?? []
+          const acctCount = s.profile?.accounts?.length ?? 0
           const admin = s.account?.role === 'admin' ? s.admin : undefined
           const active = admin?.invites.filter((i) => !i.used_utc && !i.revoked_utc && (!i.expires_utc || Date.parse(i.expires_utc) > Date.now())).length ?? 0
           return (
@@ -38,7 +39,14 @@ export function Insights() {
               <Section title="Profile">
                 <Facts s={s} />
                 <Rules rules={s.profile?.rules ?? []} />
-                <Link onClick={go('profile')} title="Your name as banks show it" detail={names.length ? names.join(', ') : 'Not set: "Is this you?" needs it'} />
+                <Link
+                  onClick={go('profile')}
+                  title="Your name & bank accounts"
+                  detail={[
+                    acctCount ? `${acctCount} ${acctCount === 1 ? 'account' : 'accounts'}` : 'Add your accounts & cards',
+                    names.length ? names.join(', ') : 'Name not set',
+                  ].join(' · ')}
+                />
                 <Link onClick={go('sms')} title="Bank SMS" detail={isNativeApp() ? 'This phone: status, Sync now' : 'Your phones; SMS are read by the Android app'} />
                 <div>
                   <InvestmentsSetting server={s.profile?.settings} />

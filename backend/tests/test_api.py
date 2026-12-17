@@ -53,7 +53,8 @@ def test_every_data_route_needs_a_login(client) -> None:
     # route with no login (an invite code instead, D-128). 5B-1: the owner's settings.
     # 5F: the export. Premium B: analytics. C: a credit's answer (set, forget), undo a rule.
     # 5G: Leave as is (set, undo). UpgradePhase 1: structured ingest & device quick actions.
-    assert len(data_routes) == 46
+    # UpgradePhase 2: manual txn CRUD (POST/PATCH/DELETE) & own accounts (GET/PUT/DELETE).
+    assert len(data_routes) == 52
     for method, path in data_routes:
         if path == "/api/v1/signup":
             continue
@@ -258,7 +259,7 @@ def test_transactions_pages_filters_and_never_shows_message_text(client, data, d
     assert set(items[0]) == {
         "id", "time_utc", "amount_paise", "direction", "display_name", "identifier",
         "person_id", "role", "role_basis", "category", "category_name", "category_basis", "label",
-        "generic", "check", "statement", "category_guessed", "investment",
+        "generic", "check", "statement", "manual", "category_guessed", "investment",
     }  # fmt: skip
     for t in items[:5]:  # one transaction by id: the same item
         assert get(client, f"/api/v1/transactions/{t['id']}").json() == t
@@ -637,3 +638,107 @@ def test_a_huge_body_is_413_and_a_crash_shows_no_trace(client, data, monkeypatch
     )
     assert crash.status_code == 500
     assert "Traceback" not in crash.text and "TEST SECRET" not in crash.text
+
+
+def test_manual_transaction_crud_and_own_accounts(client, data) -> None:
+    """UpgradePhase 2: manual transaction CRUD + in-app own accounts management."""
+    import uuid
+
+    a = bearer(token())
+    # 1. Create manual cash debit with Idempotency-Key
+    op_create = {"Idempotency-Key": str(uuid.uuid4())}
+    body = {
+        "direction": "debit",
+        "amount_paise": 5000,
+        "counterparty": "Street Tea Stall",
+        "category": "food_drinks",
+        "channel": "cash",
+    }
+    r1 = client.post("/api/v1/transactions", headers=a | op_create, json=body)
+    r2 = client.post("/api/v1/transactions", headers=a | op_create, json=body)
+    assert r1.status_code == 201 and r2.status_code == 201 and r1.json() == r2.json()
+    txn_id = r1.json()["result"]["id"]
+
+    fetched = get(client, f"/api/v1/transactions/{txn_id}").json()
+    assert fetched["manual"] is True
+    assert fetched["amount_paise"] == 5000
+    assert fetched["category"] == "food_drinks"
+    assert fetched["display_name"] == "Street Tea Stall"
+
+    # 2. Edit manual transaction via PATCH
+    patched = client.patch(
+        f"/api/v1/transactions/{txn_id}",
+        headers=a | {"Idempotency-Key": str(uuid.uuid4())},
+        json={"amount_paise": 7500, "counterparty": "Corner Chai", "category": "groceries"},
+    )
+    assert patched.status_code == 200
+    after_patch = get(client, f"/api/v1/transactions/{txn_id}").json()
+    assert after_patch["amount_paise"] == 7500
+    assert after_patch["display_name"] == "Corner Chai"
+    assert after_patch["category"] == "groceries"
+
+    # 3. SMS transaction cannot be patched or deleted (409)
+    sms_txn = next(t for t in all_transactions(client) if not t.get("manual"))
+    assert (
+        client.patch(
+            f"/api/v1/transactions/{sms_txn['id']}",
+            headers=a | {"Idempotency-Key": str(uuid.uuid4())},
+            json={"amount_paise": 9900},
+        ).status_code
+        == 409
+    )
+    assert (
+        client.delete(
+            f"/api/v1/transactions/{sms_txn['id']}",
+            headers=a | {"Idempotency-Key": str(uuid.uuid4())},
+        ).status_code
+        == 409
+    )
+
+    # 4. Delete manual transaction -> gone from active transactions
+    deleted = client.delete(
+        f"/api/v1/transactions/{txn_id}",
+        headers=a | {"Idempotency-Key": str(uuid.uuid4())},
+    )
+    assert deleted.status_code == 200
+    assert get(client, f"/api/v1/transactions/{txn_id}").status_code == 404
+
+    # 5. In-app Own Accounts CRUD (bank + credit_card)
+    made = client.put(
+        "/api/v1/profile/accounts",
+        headers=a | {"Idempotency-Key": str(uuid.uuid4())},
+        json={"label": "Primary HDFC", "bank": "hdfc", "kind": "bank", "last4": "0001"},
+    )
+    assert made.status_code == 200
+    acct = made.json()["result"]["account"]
+    assert acct["bank"] == "HDFC" and acct["kind"] == "bank_account" and acct["last4"] == ["0001"]
+
+    listed = get(client, "/api/v1/profile/accounts").json()["accounts"]
+    assert any(x["id"] == acct["id"] and x["label"] == "Primary HDFC" for x in listed)
+
+    # Update account in place
+    upd = client.put(
+        "/api/v1/profile/accounts",
+        headers=a | {"Idempotency-Key": str(uuid.uuid4())},
+        json={
+            "id": acct["id"],
+            "label": "HDFC Regalia",
+            "bank": "HDFC",
+            "kind": "credit_card",
+            "last4": "4422",
+        },
+    )
+    assert upd.status_code == 200
+    assert upd.json()["result"]["account"]["kind"] == "credit_card"
+
+    # Snapshot profile includes accounts
+    snap = get(client, "/api/v1/sync/snapshot").json()
+    assert any(x["label"] == "HDFC Regalia" for x in snap["profile"]["accounts"])
+
+    # Delete account
+    rm = client.delete(
+        f"/api/v1/profile/accounts/{acct['id']}",
+        headers=a | {"Idempotency-Key": str(uuid.uuid4())},
+    )
+    assert rm.status_code == 200
+    assert get(client, "/api/v1/profile/accounts").json()["accounts"] == []

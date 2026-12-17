@@ -9,6 +9,7 @@ from one party to another, ending the old rows; "separate" ends one text's row. 
 never deleted for a join, and texts from the owner file are left to the file.
 """
 
+import hashlib
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -21,15 +22,19 @@ from app.engine.credits import SENDER_ROLES, CreditRow, Sender, credit_senders
 from app.engine.merchant import normalise_merchant
 from app.engine.parsers.generic import HINT as GENERIC
 from app.models import (
+    ACCOUNT_KINDS,
     LABEL_MAX,
     SUGGESTIONS,
     VERDICTS,
+    IngestEvent,
     Label,
+    OwnAccount,
     OwnerCategory,
     OwnerLinkDecision,
     OwnerName,
     OwnerRole,
     OwnerSetting,
+    OwnIdentifier,
     Party,
     PartyText,
     Transaction,
@@ -765,4 +770,289 @@ def separate_person(session: Session, owner_id: uuid.UUID, txn_id: int) -> None:
     now = datetime.now(UTC)
     for row in mine:
         row.ended_at = now
+    session.flush()
+
+
+# --- Manual transactions & in-app own accounts (UpgradePhase 2) ---------------------------
+
+MANUAL_HINT = "manual"
+MANUAL_CHANNELS = ("cash", "upi", "card", "bank_transfer", "other")
+
+
+def create_manual_transaction(
+    session: Session,
+    owner_id: uuid.UUID,
+    *,
+    direction: str,
+    amount_paise: int,
+    counterparty: str | None,
+    txn_time_utc: datetime | None,
+    category: str | None,
+    label_id: int | None,
+    channel: str,
+    op_key: str | None,
+    source: str,
+) -> Transaction:
+    """Create a manual cash/UPI/card transaction with source='manual' (UpgradePhase 2)."""
+    if direction not in ("debit", "credit"):
+        raise ActionError("invalid", "direction must be debit or credit")
+    if amount_paise <= 0:
+        raise ActionError("invalid", "amount_paise must be positive")
+    if channel not in MANUAL_CHANNELS:
+        raise ActionError("invalid", "invalid channel")
+    if category is not None and category not in CATEGORIES:
+        raise ActionError("invalid", "not a category of the list")
+    if label_id is not None:
+        lab = session.get(Label, label_id)
+        if lab is None or lab.owner_id != owner_id:
+            raise ActionError("not_found", "no such label")
+
+    now = datetime.now(UTC)
+    when = (txn_time_utc or now).astimezone(UTC)
+    payee = " ".join((counterparty or "").split())[:120] or None
+    seed = op_key or str(uuid.uuid4())
+    key = hashlib.sha256(f"manual\x1f{owner_id}\x1f{seed}".encode()).hexdigest()
+
+    txn = Transaction(
+        owner_id=owner_id,
+        dedupe_key=key,
+        type=direction,
+        direction=direction,
+        amount_paise=amount_paise,
+        currency="INR",
+        account_last4=None,
+        channel=channel,
+        counterparty_raw=payee,
+        reference=None,
+        utr_norm=None,
+        balance_paise=None,
+        txn_time_utc=when,
+        time_inferred=False,
+        bank="MANUAL",
+        hints=[MANUAL_HINT],
+        status="active",
+    )
+    session.add(txn)
+    session.flush()
+    session.add(
+        IngestEvent(
+            owner_id=owner_id,
+            client_event_hash=key,
+            source="manual",
+            origin=None,
+            parser_version="manual-1.0.0",
+            received_at=now,
+            transaction_id=txn.id,
+        )
+    )
+    if category and category != "uncategorised":
+        session.add(
+            OwnerCategory(
+                transaction_id=txn.id,
+                owner_id=owner_id,
+                category=category,
+                decided_at=now,
+                source=source,
+            )
+        )
+    if label_id is not None:
+        session.add(
+            TxnLabel(
+                transaction_id=txn.id,
+                owner_id=owner_id,
+                label_id=label_id,
+                tagged_at=now,
+                source=source,
+            )
+        )
+    session.flush()
+    return txn
+
+
+def update_manual_transaction(
+    session: Session,
+    owner_id: uuid.UUID,
+    txn_id: int,
+    *,
+    direction: str | None = None,
+    amount_paise: int | None = None,
+    counterparty: str | None = None,
+    counterparty_set: bool = False,
+    txn_time_utc: datetime | None = None,
+    category: str | None = None,
+    channel: str | None = None,
+    source: str = "app",
+) -> Transaction:
+    """Edit fields on a manual transaction; SMS/notification transactions stay read-only."""
+    t = _transaction(session, owner_id, txn_id)
+    if MANUAL_HINT not in (t.hints or ()):
+        raise ActionError("conflict", "only manual transactions can be edited")
+    if direction is not None:
+        if direction not in ("debit", "credit"):
+            raise ActionError("invalid", "direction must be debit or credit")
+        t.direction = direction
+        t.type = direction
+    if amount_paise is not None:
+        if amount_paise <= 0:
+            raise ActionError("invalid", "amount_paise must be positive")
+        t.amount_paise = amount_paise
+    if counterparty_set:
+        t.counterparty_raw = " ".join((counterparty or "").split())[:120] or None
+    if txn_time_utc is not None:
+        t.txn_time_utc = txn_time_utc.astimezone(UTC)
+    if channel is not None:
+        if channel not in MANUAL_CHANNELS:
+            raise ActionError("invalid", "invalid channel")
+        t.channel = channel
+    if category is not None:
+        if category not in CATEGORIES:
+            raise ActionError("invalid", "not a category of the list")
+        row = session.get(OwnerCategory, t.id) or OwnerCategory(
+            transaction_id=t.id, owner_id=owner_id
+        )
+        row.category, row.decided_at, row.source = category, datetime.now(UTC), source
+        session.add(row)
+    session.flush()
+    return t
+
+
+def delete_manual_transaction(session: Session, owner_id: uuid.UUID, txn_id: int) -> None:
+    """Supersede a manual transaction (append-only; dropped from all active views/totals)."""
+    t = _transaction(session, owner_id, txn_id)
+    if MANUAL_HINT not in (t.hints or ()):
+        raise ActionError("conflict", "only manual transactions can be deleted")
+    t.status = "superseded"
+    session.flush()
+
+
+def own_accounts(session: Session, owner_id: uuid.UUID) -> list[dict]:
+    """The owner's bank accounts and credit cards (both app-created and owner-file)."""
+    accts = list(
+        session.scalars(
+            select(OwnAccount).where(OwnAccount.owner_id == owner_id).order_by(OwnAccount.id)
+        )
+    )
+    idents = list(
+        session.scalars(
+            select(OwnIdentifier).where(
+                OwnIdentifier.owner_id == owner_id, OwnIdentifier.kind == "last4"
+            )
+        )
+    )
+    by_acct: dict[int, list[str]] = {}
+    for ident in idents:
+        by_acct.setdefault(ident.own_account_id, []).append(ident.value)
+    return [
+        {
+            "id": a.id,
+            "label": a.label,
+            "bank": a.bank,
+            "kind": a.kind,
+            "last4": sorted(set(by_acct.get(a.id, ()))),
+            "source": a.source,
+        }
+        for a in accts
+    ]
+
+
+def upsert_own_account(
+    session: Session,
+    owner_id: uuid.UUID,
+    *,
+    account_id: int | None,
+    label: str,
+    bank: str,
+    kind: str,
+    last4: str,
+    source: str,
+) -> dict:
+    """Create or update an in-app own bank account or credit card (last4 + bank + kind)."""
+    clean_label = " ".join(label.split())
+    if not clean_label or len(clean_label) > 80:
+        raise ActionError("invalid", "account label must be 1 to 80 characters")
+    clean_bank = bank.strip().upper()
+    if len(clean_bank) < 2 or len(clean_bank) > 20:
+        raise ActionError("invalid", "bank code must be 2 to 20 characters")
+    db_kind = "bank_account" if kind == "bank" else kind
+    if db_kind not in ACCOUNT_KINDS:
+        raise ActionError("invalid", "invalid account kind")
+    if len(last4) != 4 or not last4.isdigit():
+        raise ActionError("invalid", "last4 must be 4 digits")
+
+    if account_id is not None:
+        acct = session.get(OwnAccount, account_id)
+        if acct is None or acct.owner_id != owner_id:
+            raise ActionError("not_found", "no such account")
+        if acct.source == "file":
+            raise ActionError("conflict", FROM_FILE)
+        clash = session.scalar(
+            select(OwnAccount.id).where(
+                OwnAccount.owner_id == owner_id,
+                func.lower(OwnAccount.label) == clean_label.lower(),
+                OwnAccount.id != acct.id,
+            )
+        )
+        if clash is not None:
+            raise ActionError("conflict", "an account with that label already exists")
+        acct.label, acct.bank, acct.kind = clean_label, clean_bank, db_kind
+        session.execute(
+            delete(OwnIdentifier).where(
+                OwnIdentifier.owner_id == owner_id,
+                OwnIdentifier.own_account_id == acct.id,
+                OwnIdentifier.kind == "last4",
+                OwnIdentifier.source == source,
+            )
+        )
+    else:
+        clash = session.scalar(
+            select(OwnAccount.id).where(
+                OwnAccount.owner_id == owner_id,
+                func.lower(OwnAccount.label) == clean_label.lower(),
+            )
+        )
+        if clash is not None:
+            raise ActionError("conflict", "an account with that label already exists")
+        acct = OwnAccount(
+            owner_id=owner_id,
+            label=clean_label,
+            bank=clean_bank,
+            kind=db_kind,
+            source=source,
+        )
+        session.add(acct)
+        session.flush()
+
+    session.add(
+        OwnIdentifier(
+            owner_id=owner_id,
+            own_account_id=acct.id,
+            kind="last4",
+            value=last4,
+            source=source,
+        )
+    )
+    session.flush()
+    return {
+        "id": acct.id,
+        "label": acct.label,
+        "bank": acct.bank,
+        "kind": acct.kind,
+        "last4": [last4],
+        "source": acct.source,
+    }
+
+
+def delete_own_account(session: Session, owner_id: uuid.UUID, account_id: int) -> None:
+    """Delete an in-app own account (refuses owner-file accounts per D-070)."""
+    acct = session.get(OwnAccount, account_id)
+    if acct is None or acct.owner_id != owner_id:
+        raise ActionError("not_found", "no such account")
+    if acct.source == "file":
+        raise ActionError("conflict", FROM_FILE)
+    session.execute(
+        delete(OwnIdentifier).where(
+            OwnIdentifier.owner_id == owner_id, OwnIdentifier.own_account_id == acct.id
+        )
+    )
+    session.delete(acct)
     session.flush()

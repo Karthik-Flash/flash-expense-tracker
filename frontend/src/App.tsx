@@ -11,6 +11,7 @@ import { clearData, refresh, startData, useData, useSnapshot } from './data/stor
 import { AppContext, navigate, useNav, useScrollMemory, useView, type AppState } from './state.tsx'
 import { connectPhone, isNativeApp, leaveApp, onBackButton, setBackHandled, signOutPhone, startSms, syncMerchantCacheFromSnapshot } from './native/sms.ts'
 import { DeleteSheet, MembersSheet, PrivacySheet, SettingsSheet, WelcomeSheet } from './screens/Account.tsx'
+import { AddTxnSheet } from './screens/AddTxn.tsx'
 import { BankSmsSheet } from './screens/BankSms.tsx'
 import { CategoryDetail, Home } from './screens/Home.tsx'
 import { LabelDetail, Labels } from './screens/Labels.tsx'
@@ -236,6 +237,7 @@ function Shell({ view }: { view: View }) {
       {view.sheet === 'delete' && <DeleteSheet onClose={back} />}
       {view.sheet === 'privacy' && <PrivacySheet onClose={back} />}
       {view.sheet === 'welcome' && <WelcomeSheet onClose={back} />}
+      {view.sheet === 'add' && <AddTxnSheet onClose={back} />}
       {view.person && !view.sheet && <PersonSheet key={`${view.person}:${view.act}`} personKey={view.person} act={view.act} onClose={back} />}
     </div>
   )
