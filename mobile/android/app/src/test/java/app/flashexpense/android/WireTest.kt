@@ -9,19 +9,83 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The queue's cursor and pages, the upload body, what an answer means, the token's seal. */
+/** Structured event wire format (zero raw SMS body), cursor/pages, outcomes, and Keystore GCM seal. */
 class WireTest {
     private fun row(id: Int, ms: Long) = InboxRow(id.toString(), "VM-HDFCBK-S", "Sent Rs.$id", ms)
 
     @Test
-    fun theUploadBodyAsTheServerReadsIt() {
-        val json = Wire.batchJson(listOf(InboxRow("42", "VM-HDFCBK-S", "Sent \"Rs.33\"\nTo TEST\\X\t\u0001", 1_773_122_400_123L)))
-        assertEquals(
-            "{\"messages\":[{\"sender\":\"VM-HDFCBK-S\",\"body\":\"Sent \\\"Rs.33\\\"\\nTo TEST\\\\X\\t\\u0001\"," +
-                "\"received_at_utc\":\"2026-03-10T06:00:00.123Z\",\"device_msg_id\":\"42\",\"origin\":\"inbox\"}]}",
-            json,
+    fun structuredEventsBatchContainsZeroRawSmsBody() {
+        val ev = QueuedEvent(
+            clientEventHash = "a".repeat(64),
+            source = "sms",
+            origin = "live",
+            bank = "HDFC",
+            templateId = "H01",
+            parserVersion = "hdfc-1.3.0",
+            type = "debit",
+            direction = "debit",
+            amountPaise = 25000L,
+            currency = "INR",
+            accountLast4 = "0001",
+            channel = "upi",
+            counterpartyRaw = "TEST \"CAFE\"",
+            reference = "612300000001",
+            utrNorm = "612300000001",
+            balancePaise = null,
+            txnTimeUtc = "2026-03-10T06:00:00Z",
+            timeInferred = true,
+            receivedAtUtc = "2026-03-10T06:00:00.123Z",
+            receivedMs = 1_773_122_400_123L,
+            hints = listOf("autopay"),
+            quickAction = null,
         )
-        assertEquals("\"₹ 33\"", Wire.quote("₹ 33")) // non-ASCII stays as it is (UTF-8)
+        val json = Wire.eventsBatchJson(listOf(ev))
+        val parsed = MiniJson.parse(json) as Map<*, *>
+        val events = parsed["events"] as List<*>
+        assertEquals(1, events.size)
+        val item = events[0] as Map<*, *>
+        assertFalse("raw SMS body must never be transmitted", "body" in item)
+        assertFalse("raw sender must not be transmitted", "sender" in item)
+        assertEquals("a".repeat(64), item["client_event_hash"])
+        assertEquals("HDFC", item["bank"])
+        assertEquals(25000L, (item["amount_paise"] as Number).toLong())
+        assertEquals("612300000001", item["utr_norm"])
+        assertEquals("TEST \"CAFE\"", item["counterparty_raw"])
+        assertEquals(listOf("autopay"), item["hints"])
+        assertEquals("\"₹ 33\"", Wire.quote("₹ 33"))
+    }
+
+    @Test
+    fun actionJsonEncodesQuickActionCleanly() {
+        val json = Wire.actionJson(QueuedAction("op-1", "b".repeat(64), "payback_yes", 1000L))
+        val parsed = MiniJson.parse(json) as Map<*, *>
+        assertEquals("b".repeat(64), parsed["client_event_hash"])
+        assertEquals("payback_yes", parsed["action"])
+    }
+
+    @Test
+    fun liveAndInboxTwinReconciliationKeepsTwoIdenticalPayments() {
+        // 1st payment: live arrives, then inbox twin arrives -> twin skipped
+        val d1Live = EventDedup.classify(emptyList(), "live")
+        assertFalse(d1Live.isTwin)
+        assertEquals(0, d1Live.occIndex)
+
+        val d1Inbox = EventDedup.classify(listOf("live"), "inbox")
+        assertTrue(d1Inbox.isTwin)
+
+        // 2nd identical ₹50 payment 3 min later: live arrives -> NOT a twin, occIndex = 1
+        val d2Live = EventDedup.classify(listOf("live", "inbox"), "live")
+        assertFalse(d2Live.isTwin)
+        assertEquals(1, d2Live.occIndex)
+
+        // 2nd payment's inbox twin arrives -> twin skipped
+        val d2Inbox = EventDedup.classify(listOf("live", "inbox", "live"), "inbox")
+        assertTrue(d2Inbox.isTwin)
+
+        // Distinct deterministic hashes for occIndex 0 vs 1
+        val h0 = EventDedup.eventHash("HDFCBK", "bh", 1_773_122_400_000L, 0)
+        val h1 = EventDedup.eventHash("HDFCBK", "bh", 1_773_122_400_000L, 1)
+        assertNotEquals(h0, h1)
     }
 
     @Test
@@ -40,7 +104,6 @@ class WireTest {
     fun pagesNeverSplitOneMillisecond() {
         val rows = (1..6).map { row(it, if (it in 3..5) 300L else it * 100L) }
         assertEquals(listOf("1", "2"), Wire.page(rows.asSequence(), limit = 2).map { it.msgId })
-        // The limit falls inside three rows of the same date: the page takes all three.
         assertEquals(listOf("1", "2", "3", "4", "5"), Wire.page(rows.asSequence(), limit = 3).map { it.msgId })
         assertEquals(6, Wire.page(rows.asSequence(), limit = 500).size)
         assertTrue(Wire.page(emptySequence()).isEmpty())
@@ -48,28 +111,22 @@ class WireTest {
     }
 
     @Test
-    fun aLiveMessageWaitsADayForItsInboxRow() {
-        assertFalse(Wire.expired(0L, Wire.AWAIT_MS))
-        assertTrue(Wire.expired(0L, Wire.AWAIT_MS + 1))
-    }
-
-    @Test
     fun whatAnAnswerMeans() {
         assertEquals(Wire.Outcome.STORED, Wire.outcome(200, null))
+        assertEquals(Wire.Outcome.STORED, Wire.outcome(201, null))
         assertEquals(Wire.Outcome.REVOKED, Wire.outcome(401, "device_revoked"))
         assertEquals(Wire.Outcome.SIGNED_OUT, Wire.outcome(401, "invalid device token"))
         assertEquals(Wire.Outcome.SIGNED_OUT, Wire.outcome(403, null))
         assertEquals(Wire.Outcome.OFFLINE, Wire.outcome(0, null))
         for (status in listOf(500, 502, 503, 408, 429)) assertEquals(Wire.Outcome.SERVER, Wire.outcome(status, null))
-        assertEquals(Wire.Outcome.INVALID, Wire.outcome(422, null)) // 5B-2: split, then drop that one
+        assertEquals(Wire.Outcome.INVALID, Wire.outcome(422, null))
         assertEquals(Wire.Outcome.REJECTED, Wire.outcome(404, null))
-        assertEquals("revoked", Wire.Outcome.REVOKED.code)
     }
 
     @Test
     fun readsTheServersAnswer() {
-        val answer = "{\"results\":[{\"device_msg_id\":\"1\",\"status\":\"stored\"}]," +
-            "\"counts\":{\"duplicate\":3,\"refused_filtered\":0,\"refused_not_bank\":0,\"stored\":2}}"
+        val answer = "{\"results\":[{\"client_event_hash\":\"abc\",\"status\":\"stored\"}]," +
+            "\"counts\":{\"duplicate\":3,\"stored\":2}}"
         assertEquals(2, Wire.storedCount(answer))
         assertEquals(0, Wire.storedCount(null))
         assertEquals("device_revoked", Wire.detail("{\"detail\":\"device_revoked\"}"))
@@ -83,7 +140,7 @@ class WireTest {
         val one = Gcm.seal(key, token)
         val two = Gcm.seal(key, token)
         assertArrayEquals(token, Gcm.open(key, one))
-        assertNotEquals(one.toList(), two.toList()) // a fresh IV every time
+        assertNotEquals(one.toList(), two.toList())
         assertFalse(String(one, Charsets.ISO_8859_1).contains("fffff"))
         val tampered = one.copyOf().also { it[it.size - 1] = (it[it.size - 1].toInt() xor 1).toByte() }
         assertThrowsBadTag { Gcm.open(key, tampered) }

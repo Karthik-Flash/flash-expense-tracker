@@ -4,14 +4,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.provider.Telephony
+import app.flashexpense.android.parser.ParseOutcome
 
 /**
- * Live SMS (D-124; 5B-2, D-142): the system's SMS_RECEIVED broadcast (only the system may send
- * it: BROADCAST_SMS in the manifest). Bank messages become "awaiting" queue rows and start an
- * upload at once (expedited, replacing a run that waits out a backoff); every other message is
- * dropped here, unread beyond its sender and never stored. A phone that is disconnected or
- * signed out still queues: Reconnect sends what came meanwhile. Quick work only (a small
- * SQLite insert); the upload runs in WorkManager.
+ * Live SMS receiver (Dual-SIM safe). Bank messages are parsed strictly ON-DEVICE using
+ * ParserEngine; raw SMS text is discarded in memory and NEVER written to SQLite or uploaded.
+ * Only structured parsed transaction fields are queued into SmsQueue for background sync.
  */
 class SmsReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -19,17 +17,35 @@ class SmsReceiver : BroadcastReceiver() {
         val store = Store(context)
         if (store.user == null || store.cursorMs == null) return // Bank SMS was never set up
         val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
-        val senders = BankSenders.load(context)
+        val subId = intent.getIntExtra("subscription", intent.getIntExtra("android.telephony.extra.SUBSCRIPTION_INDEX", -1))
+        val engine = Sync.engine(context)
+        val senders = engine.senders
         val now = System.currentTimeMillis()
         val queue = SmsQueue(context)
         val cores = mutableListOf<String>()
-        // A long SMS arrives in parts from one address: the inbox row holds them joined.
-        for ((address, pieces) in parts.filterNotNull().groupBy { it.originatingAddress ?: "" }) {
+
+        // Dual-SIM safe grouping: keep multipart SMS together per (sender address, SIM subId).
+        val grouped = parts.filterNotNull().groupBy { (it.originatingAddress ?: "") to subId }
+        for ((key, pieces) in grouped) {
+            val address = key.first
             if (senders.bankOf(address) == null) continue
             val body = pieces.joinToString("") { it.messageBody ?: "" }
             if (!senders.accepts(address, body) || !Wire.sendable(address, body)) continue
-            queue.addAwaiting(address, body, now)
-            cores += SenderRules.parseSender(address).first
+            val outcome = engine.parseMessage(address, body, now)
+            if (outcome !is ParseOutcome.Parsed || !outcome.event.isMoney) continue
+            val core = SenderRules.parseSender(address).first
+            val queued = queue.enqueueParsedSms(
+                senderCore = core,
+                body = body,
+                parsed = outcome.event,
+                receivedMs = now,
+                origin = "live",
+                notify = true,
+                nowMs = now,
+            )
+            if (queued != null) {
+                cores += core
+            }
         }
         if (cores.isEmpty()) return
         store.lastSmsSeenMs = now

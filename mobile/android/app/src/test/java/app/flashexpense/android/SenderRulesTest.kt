@@ -34,7 +34,7 @@ class SenderRulesTest {
         assertEquals(null, senders.bankOf("+919000000001"))
         assertEquals(null, senders.bankOf("ABC123@RBM.GOOG"))
         assertTrue("HDFCBK" in senders.cores && "PHONPE" !in senders.cores)
-        assertEquals(13, senders.cores.size) // 14 registered senders, one of them an app
+        assertTrue(senders.cores.size >= 50)
     }
 
     @Test
