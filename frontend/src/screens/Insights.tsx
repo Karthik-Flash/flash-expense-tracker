@@ -47,7 +47,7 @@ export function Insights() {
                     names.length ? names.join(', ') : 'Name not set',
                   ].join(' · ')}
                 />
-                <Link onClick={go('sms')} title="Bank SMS" detail={isNativeApp() ? 'This phone: status, Sync now' : 'Your phones; SMS are read by the Android app'} />
+                <Link onClick={go('sms')} title="Auto-Capture" detail={isNativeApp() ? 'Payment notifications, Bank SMS & health' : 'Your phones; auto-capture runs in the Android app'} />
                 <div>
                   <InvestmentsSetting server={s.profile?.settings} />
                 </div>

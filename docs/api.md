@@ -447,3 +447,19 @@ Applies 3-tier deduplication (D-160), applies any attached `quick_action` atomic
 Applies a one-tap notification answer (`{"client_event_hash": "...", "action": "payback_yes" | "payback_no"}`) after the event was already uploaded. Requires `Authorization: Bearer <device_token>` and supports `Idempotency-Key` (`client_ops`). Looks up `ingest_events` scoped strictly to `device.owner_id` (returning `404` for unknown or another user's hash), writes `owner_roles` (`payback` or `ignored`, `scope="one"`), marks recompute, and bumps `data_versions`.
 
 *(Legacy `POST /api/v1/ingest/sms` remains active and backward-compatible for older APKs until verified on device.)*
+
+## UpgradePhase 2 Additions (D-164, D-165, D-166)
+
+- **Extended Device Quick Actions (`POST /api/v1/ingest/transactions`, `POST /api/v1/ingest/actions`):**
+  - `quick_action` / `action` now supports `"payback_yes" | "payback_no" | "set_category" | "ignore"`.
+  - `"set_category"` requires a valid `CATEGORIES` slug (`quick_category` on batch events, `category` on `/ingest/actions`) and optional scope (`"merchant" | "txn" | "transaction"`).
+- **Manual Transaction CRUD (user JWT + `Idempotency-Key` via `ops.write`, CORS `METHODS` includes `PATCH`):**
+  - `POST /api/v1/transactions` (`201`): create a manual transaction (`direction`, `amount_paise`, `counterparty`, `txn_time_utc`, `category`, `label_id`, `channel`).
+  - `PATCH /api/v1/transactions/{txn_id}`: edit fields on a manual transaction (`409` for non-manual rows).
+  - `DELETE /api/v1/transactions/{txn_id}`: mark a manual transaction `superseded` (`409` for non-manual rows).
+  - Transaction items include `"manual": bool`.
+- **In-App Own Accounts CRUD (user JWT + `Idempotency-Key`):**
+  - `GET /api/v1/profile/accounts`: list the owner's bank accounts and credit cards (also included in `snapshot.profile.accounts`).
+  - `PUT /api/v1/profile/accounts`: create or update an app-managed own account (`label`, `bank`, `kind`, `last4`; `409` for owner-file accounts).
+  - `DELETE /api/v1/profile/accounts/{account_id}`: delete an app-managed own account (`409` for owner-file accounts).
+- All 55 OpenAPI routes (52 under `/api/v1`) are enforced by `test_isolation.py` and `test_api.py`.

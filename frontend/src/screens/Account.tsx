@@ -24,7 +24,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
     <Sheet title="Settings" onClose={onClose}>
       <ul className="divide-y divide-line py-1 text-sm">
         <li><button type="button" className={LINK} onClick={go('profile')}>Your name & bank accounts</button></li>
-        <li><button type="button" className={LINK} onClick={go('sms')}>{isNativeApp() ? 'Bank SMS on this phone' : 'Bank SMS and your phones'}</button></li>
+        <li><button type="button" className={LINK} onClick={go('sms')}>{isNativeApp() ? 'Auto-Capture (Notifications & SMS)' : 'Auto-Capture and your phones'}</button></li>
         {admin && <li><button type="button" className={LINK} onClick={go('members')}>People who use Flash</button></li>}
         <li><button type="button" className={LINK} onClick={go('privacy')}>What Flash stores</button></li>
         <li><button type="button" className={LINK} onClick={go('speed')}>Speed and sync</button></li>
@@ -245,15 +245,15 @@ export function PrivacySheet({ onClose }: { onClose: () => void }) {
     <Sheet title="What Flash stores" onClose={onClose}>
       <div className="space-y-3 px-4 py-4 text-sm">
         <ul className="list-disc space-y-2 pl-5">
-          <li><strong>Bank SMS parsing runs 100% on your phone.</strong> Raw SMS text never leaves your device and is never stored on our servers.</li>
-          <li>Only extracted payment details are synced to your account: amount, time, direction, bank, last 4 digits, payee, and payment reference. Never OTPs, promotions, or personal messages.</li>
-          <li>Your answers: names, categories, labels, one-tap "Paid back" replies, and who sent you money.</li>
+          <li><strong>Payment notification and bank SMS parsing run 100% on your phone.</strong> Raw notification text and raw SMS text never leave your device and are never stored on our servers.</li>
+          <li>Only extracted payment details are synced to your account: amount, time, direction, bank/UPI app, last 4 digits, payee, and payment reference. Never OTPs, promotions, collect requests, or personal messages.</li>
+          <li>Your answers: names, bank accounts/cards (last 4 digits), categories, labels, one-tap notification replies, and who sent you money.</li>
           <li>Your email, to sign in. Your password is kept by the sign-in service, not by Flash.</li>
           <li>Your data is stored on servers in Singapore (Supabase), and only you can see it.</li>
           <li>It is never shared or sold. Flash does not lend money or score your credit.</li>
           <li>You can delete everything at any time: Settings, Delete my account.</li>
         </ul>
-        <p className="text-xs text-muted">The Android app parses bank SMS locally on your device and uploads only structured transaction fields. Raw SMS text never leaves the phone.</p>
+        <p className="text-xs text-muted">The Android app parses payment notifications and bank SMS locally on your device and uploads only structured transaction fields. Raw text never leaves the phone.</p>
       </div>
     </Sheet>
   )

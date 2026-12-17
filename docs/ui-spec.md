@@ -609,3 +609,10 @@ client on purpose:
 | Merchant groups | Category detail and To-do group by display name; `/merchants?category=` if it grows. |
 | Merchant answers | No list of "All from" answers yet; one is changed from any of its transactions. Backend, later. |
 | The waking probe | The session's first request is the probe. |
+
+## UpgradePhase 2 Flows (D-164, D-165, D-166)
+
+- **Instant Notification Quick Categorisation (`QuickCategoriseActivity`):** Debit notifications offer **Categorise** and **Ignore** directly in the notification shade. Tapping **Categorise** opens a translucent native bottom sheet (<50 ms, zero WebView boot) with 2-column category chips, an **"Always for [Payee]"** toggle (default ON when payee is known), and an **Ignore** action.
+- **Fast Manual Entry (`?add`, `AddTxnSheet`):** Accessible via **`+ Add`** on Home and Transactions. Supports Debit/Credit toggle, decimal rupee input converted to exact integer paise, payee/note, category, optional label, IST date, and mode (`Cash` default). Saves through IndexedDB `outbox.ts` and renders optimistically on Home and Transactions while offline.
+- **Own Accounts (`?profile`, `ProfileSheet`):** Users manage their own bank accounts and credit cards (bank, kind, last 4 digits, nickname) alongside name variants, unlocking automatic self-transfer and card-bill detection without CLI `owner.json`.
+- **Unified Auto-Capture (`?sms`, `BankSms.tsx`):** Shows a **Capture Health** card (Notification Listener connected/rebind, Bank SMS, Battery, waiting counts) and presents all three capture modes clearly: (1) Payment Notifications (recommended Play-safe default with Android 13–15 Restricted Settings guide), (2) Bank SMS (optional UTR & history), and (3) Manual Entry (zero permissions).

@@ -151,9 +151,19 @@ export function statusRows(s: SmsStatus): [string, string][] {
     ['Last problem', errorText(s.lastError) || 'none'],
     ['This phone', phoneText(s)],
   ]
+  if (s.notificationAccess !== undefined) {
+    rows.push([
+      'Payment notifications',
+      s.notificationAccess
+        ? s.notificationListenerConnected
+          ? 'on (connected)'
+          : 'allowed (rebind needed)'
+        : 'off',
+    ])
+  }
   if (s.parserVersion) rows.push(['On-device parser', s.parserVersion])
   if (s.instantNotifyReady !== undefined) {
-    rows.push(['Instant alerts', s.instantNotifyReady ? 'ready (one-tap Paid back)' : 'off'])
+    rows.push(['Instant alerts', s.instantNotifyReady ? 'ready (Categorise & Paid back)' : 'off'])
   }
   if (s.pendingActions) rows.push(['Quick actions waiting', String(s.pendingActions)])
   if (s.historyFromMs) rows.push(['Reading since', istTime(s.historyFromMs)])
