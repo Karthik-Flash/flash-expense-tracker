@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import app.flashexpense.android.parser.CategoryEngine
 import kotlin.math.abs
 
 /**
@@ -89,16 +90,32 @@ object Notify {
         val cached = queue.lookupMerchant(mergedRawPayee) ?: queue.lookupMerchant(event.counterpartyRaw)
         val name = instantDisplayName(mergedRawPayee, cached)
         val askPaidBack = shouldAskPaidBack(event)
+        val predicted = if (cached?.categorySlug == null && event.direction == "debit") {
+            runCatching {
+                Sync.categoryEngine(context).score(
+                    counterpartyRaw = mergedRawPayee ?: event.counterpartyRaw,
+                    channel = event.channel,
+                    hints = event.hints,
+                    direction = event.direction,
+                )
+            }.getOrNull()
+        } else {
+            null
+        }
+        val resolvedSlug = cached?.categorySlug ?: predicted?.category?.takeIf { it != "uncategorised" }
+        val resolvedName = cached?.categoryName ?: CategoryEngine.displayName(resolvedSlug)
+        val chipHighlightSlug = resolvedSlug ?: predicted?.suggested
+        val isSuggestedChip = resolvedSlug == null && predicted?.suggested != null
         val synthetic = NewPayment(
             deviceMsgId = activeHash,
             id = 0L,
             direction = event.direction,
             amountPaise = event.amountPaise,
             name = name,
-            categoryName = cached?.categoryName,
+            categoryName = resolvedName,
             role = if (event.direction == "debit") "spend" else "uncertain",
             paidBackQuestion = askPaidBack,
-            category = cached?.categorySlug,
+            category = resolvedSlug,
             timeUtc = event.txnTimeUtc,
             clientEventHash = activeHash,
         )
@@ -156,7 +173,8 @@ object Notify {
                     amountPaise = event.amountPaise,
                     payeeName = name,
                     counterpartyRaw = mergedRawPayee,
-                    currentCategory = cached?.categorySlug,
+                    currentCategory = chipHighlightSlug,
+                    isSuggested = isSuggestedChip,
                 ),
             )
             builder.addAction(
@@ -244,6 +262,7 @@ object Notify {
         payeeName: String?,
         counterpartyRaw: String?,
         currentCategory: String?,
+        isSuggested: Boolean = false,
     ): PendingIntent {
         val intent = Intent(context, QuickCategoriseActivity::class.java)
             .setAction("app.flashexpense.android.QUICK_CAT_$notifId")
@@ -254,6 +273,7 @@ object Notify {
             .putExtra(QuickCategoriseActivity.EXTRA_PAYEE_NAME, payeeName)
             .putExtra(QuickCategoriseActivity.EXTRA_COUNTERPARTY_RAW, counterpartyRaw)
             .putExtra(QuickCategoriseActivity.EXTRA_CURRENT_CATEGORY, currentCategory)
+            .putExtra(QuickCategoriseActivity.EXTRA_IS_SUGGESTED, isSuggested)
         return PendingIntent.getActivity(
             context,
             notifId + 1,

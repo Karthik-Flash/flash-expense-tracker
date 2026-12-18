@@ -6,7 +6,18 @@ Status, open items and where things are. Updated after every task. The commands 
 
 ## Status
 
-**UpgradePhase 3 + Foundation Seal + UI Polish implemented on `feat/phase3-bill-splitting-ui-polish`** (17 Dec 2026):
+**UpgradePhase 3.1 implemented on `feat/phase3.1-swipe-nav-split-ux-categorise-v2`** (18 Dec 2026):
+Overhauled navigation (Left Pro Hub drawer, 4-tab bottom bar `Home · Transactions · Insights · To-do`,
+and Predictive-Back-safe horizontal swipe navigation across tabs + swipe-right on Home to open
+drawer, D-174), simplified & beautified Bill Splitting (`Equal | Exact ₹ | Itemized`, masked-VPA-free
+suggestions/titles, locked-share exact-paise rebalancing, and clean WhatsApp breakdown/DM cards,
+D-175), and shipped the Pan-India Zero-ML Auto-Categorisation Engine (`categorise-2.0.0`, D-176):
+shared `shared/rules/categorise_v2.json` (1,166 brands, 776 weighted stems, 36 prefix stems,
+Business QR vs Consumer VPA guard) mirrored verbatim by Python `categorise_v2.py` and Android
+Kotlin `CategoryEngine.kt` (instant offline categories + `QuickCategoriseActivity` suggested chip),
+verified at 100% parity across 126 golden test cases.
+
+**UpgradePhase 3 + Foundation Seal + UI Polish merged to `main`** (17 Dec 2026):
 Sealed Stage 2 cross-source dedup asymmetry (`store.py`, D-171: delayed SMS → earlier notification
 only), fixed window-level swipe-left drawer across all tabs and redesigned `To-do` into a crisp
 card-based inbox (D-172), and shipped Single-Player Bill Splitting (D-173): migration `0022`
@@ -57,8 +68,8 @@ per-credit answers, the back button, categorise-1.4.0, To-do clean-up and weekly
 Tags: `phase-5-done`, `phase-5-final`, `phase-5-wrapped`.
 
 Engine versions: `hdfc-1.3.0`, `sbi-1.1.0`, `generic-1.1.0`, `notif-1.0.0`, `stmt-hdfc-1.1.0`,
-`merchant-1.2.0`, `reconcile-1.8.0`, `categorise-1.4.0`. Alembic head: `0022`. Decisions:
-D-001 to D-173 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
+`merchant-1.2.0`, `reconcile-1.8.0`, `categorise-2.0.0`. Alembic head: `0022`. Decisions:
+D-001 to D-176 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
 [CHANGELOG.md](CHANGELOG.md). The per-task log of Phases 0 to 5 is in git history (tag
 `phase-5-final`).
 

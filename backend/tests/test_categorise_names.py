@@ -27,7 +27,7 @@ def debits() -> list[Txn]:
 
 
 def test_every_fake_name_gets_its_category() -> None:
-    assert CATEGORISE_VERSION == "categorise-1.4.0"
+    assert CATEGORISE_VERSION == "categorise-2.0.0"
     assert len(NAMES) >= 150 and {c for _, c in NAMES} <= set(CATEGORIES)
     txns = debits()
     got = categorise(txns, OwnerData(), derive(txns))

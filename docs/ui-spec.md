@@ -626,3 +626,15 @@ client on purpose:
 - **Single-Player Bill Splitting (`Split.tsx`, `Transactions.tsx`, `Home.tsx`, `People.tsx`, `Profile.tsx`):**
   - **Split bill** inside any debit transaction sheet: Equal (2–20 stepper with exact integer-paise remainder) or Itemized mode, quick-pick chips from People, optional note, inline UPI ID setup, 1-tap **Share group breakdown on WhatsApp** and per-friend **Nudge** using the compact ~2.5 KB static `/pay` route (`public/pay.html` + `vercel.json`), and 1-tap **Settle** (link recent incoming credit payback or cash).
   - Compact split badges (`Split · ₹X owed` / `Split · Settled`) on transaction rows, an **Owed to you (splits)** banner on the People ledger, and per-person owed split rows in `PersonSheet`.
+
+## UpgradePhase 3.1 Flows (D-174, D-175, D-176)
+
+- **Left Pro Hub Drawer & 4-Tab Bottom Bar (`Drawer.tsx`, `App.tsx`, `lib/swipe.ts`):**
+  - Bottom navigation shows 4 crisp tabs: `Home` · `Transactions` · `Insights` · `To-do`.
+  - Top-left menu button on every primary tab opens the Left Drawer grouped into **Tools** (`Splits & People` with live owed pill, `Labels & Trips`, `Bills & Warranties` placeholder, `Export Data`), **Capture & Accounts** (`Auto-Capture` with live health dot, `Your Accounts & UPI ID`), and **App** (`Settings`, `Privacy`, `Sync & Diagnostics`, `Speed`, `Admin`, version footer, `Sign out`).
+  - Horizontal swipe navigation: swipe left advances tabs (`Home → Transactions → Insights → To-do`), swipe right steps back, and swipe right on `Home` opens the Left Drawer — staying `>28 px` clear of screen edges for Android 15/16 Predictive Back.
+- **Clean 3-Tap Split Sheet & WhatsApp Cards (`Split.tsx`, `lib/splits.ts`):**
+  - Masks/VPAs (`*0008@ybl`, bare `@` handles, pure phone numbers) are strictly excluded from suggested participant chips and pre-filled split titles.
+  - Segmented `Equal | Exact ₹ | Itemized` modes with initials avatars, per-person locked-amount exact-paise rebalancing, sticky bottom Save + WhatsApp share bar, and crisp WhatsApp group/DM cards (`•`, `✅`, `/pay` link, optional `UPI ID:`).
+- **On-Device Instant Category & Suggested Chip (`Notify.kt`, `QuickCategoriseActivity.kt`):**
+  - Instant offline debit alerts display high/medium-confidence categories from `CategoryEngine.kt` (`categorise-2.0.0`) when not yet in `merchant_cache`, and `QuickCategoriseActivity` highlights the #1 `suggested` chip (`★`) on low-confidence/conflicting merchants without forcing an unverified category.

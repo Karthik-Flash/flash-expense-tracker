@@ -65,7 +65,8 @@ def test_category_diff_counts_and_writes_the_changed_rows_only(run, tmp_path, db
     )
     assert changed == len(rows) >= 1
     assert {(r["category_1_3_0"], r["category_1_4_0"]) for r in rows} == {
-        ("uncategorised", "rent_hostel")
+        ("uncategorised", "rent_hostel"),
+        ("uncategorised", "subscriptions"),
     }
     assert "uncategorised -> rent_hostel" in printed
     for r in rows:  # what the terminal shows is counts: never a name, amount or text

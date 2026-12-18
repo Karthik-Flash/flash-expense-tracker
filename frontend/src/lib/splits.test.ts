@@ -6,9 +6,13 @@ import {
   buildGroupWhatsAppText,
   buildPayUrl,
   buildUpiUri,
+  cleanSplitTitle,
   equalSplitPaise,
   formatUpiAmount,
+  isCleanHumanName,
   isValidVpa,
+  rebalanceLockedShares,
+  suggestSplitParticipants,
 } from './splits.ts'
 
 test('equalSplitPaise distributes exact integer paise remainder', () => {
@@ -16,6 +20,91 @@ test('equalSplitPaise distributes exact integer paise remainder', () => {
   assert.deepEqual(equalSplitPaise(100_000, 5), [20_000, 20_000, 20_000, 20_000, 20_000])
   assert.deepEqual(equalSplitPaise(1_001, 3), [334, 334, 333])
   assert.deepEqual(equalSplitPaise(0, 2), [])
+})
+
+test('rebalanceLockedShares preserves exact paise sum when one share is locked', () => {
+  // Rs.1,000 among 4 people; friend 0 locks Rs.400 -> remaining Rs.600 splits 200 / 200 / 200
+  const r1 = rebalanceLockedShares(
+    100_000,
+    { locked: false, paise: 0 },
+    [
+      { locked: true, paise: 40_000 },
+      { locked: false, paise: 0 },
+      { locked: false, paise: 0 },
+    ],
+  )
+  assert.equal(r1.ownerPaise, 20_000)
+  assert.deepEqual(r1.friendPaise, [40_000, 20_000, 20_000])
+  assert.equal(r1.remainingPaise, 0)
+
+  // Rs.100 among 3 people; friend 0 locks Rs.50 -> remaining Rs.50 splits 25 / 25
+  // Rs.100.01 among 3; friend 0 locks Rs.50 -> 25.01 / 25.00
+  const r2 = rebalanceLockedShares(
+    10_001,
+    { locked: false, paise: 0 },
+    [
+      { locked: true, paise: 5_000 },
+      { locked: false, paise: 0 },
+    ],
+  )
+  assert.equal(r2.ownerPaise, 2_501)
+  assert.deepEqual(r2.friendPaise, [5_000, 2_500])
+  assert.equal(r2.ownerPaise + r2.friendPaise[0] + r2.friendPaise[1], 10_001)
+})
+
+test('isCleanHumanName and suggestSplitParticipants strictly filter masked VPAs and phone junk', () => {
+  assert.equal(isCleanHumanName('*7008@ybl'), false)
+  assert.equal(isCleanHumanName('*1563@okaxis'), false)
+  assert.equal(isCleanHumanName('alice@okhdfcbank'), false)
+  assert.equal(isCleanHumanName('9876543210'), false)
+  assert.equal(isCleanHumanName('Web Upi'), false)
+  assert.equal(isCleanHumanName('Rahul Verma'), true)
+  assert.equal(cleanSplitTitle(null, '*7008@ybl'), 'Bill split')
+  assert.equal(cleanSplitTitle(null, 'Test Bistro'), 'Test Bistro')
+
+  const suggestions = suggestSplitParticipants(
+    [
+      { key: 'p_1', name: '*7008@ybl', named: false, role: 'friend' },
+      { key: 'p_2', name: 'alice@okaxis', named: false, role: 'friend' },
+      { key: 'p_3', name: '9876543210', named: false, role: 'friend' },
+      { key: 'p_4', name: 'Priya Sharma', named: true, role: 'friend' },
+      { key: 'p_5', name: 'Aman Patel', named: true, role: null },
+    ],
+    [
+      {
+        shares: [
+          {
+            id: 1,
+            party_id: 9,
+            person_id: 'p_9',
+            participant_name: 'Rahul Verma',
+            share_paise: 10000,
+            settled_paise: 0,
+            pending_paise: 10000,
+            settled_txn_id: null,
+            status: 'pending',
+          },
+          {
+            id: 2,
+            party_id: null,
+            person_id: null,
+            participant_name: '*9999@ybl',
+            share_paise: 10000,
+            settled_paise: 0,
+            pending_paise: 10000,
+            settled_txn_id: null,
+            status: 'pending',
+          },
+        ],
+      },
+    ],
+  )
+  assert.deepEqual(
+    suggestions.map((s) => s.name),
+    ['Rahul Verma', 'Priya Sharma', 'Aman Patel'],
+  )
+  assert.equal(suggestions[0].recent, true)
+  assert.equal(suggestions[0].initial, 'R')
 })
 
 test('formatUpiAmount formats whole rupees cleanly and preserves paise', () => {
@@ -36,31 +125,35 @@ test('VPA validation and compact /pay + upi://pay URL builders', () => {
   assert.equal(uri, 'upi://pay?pa=test%40okaxis&pn=Test+Owner&am=200.50&cu=INR&tn=Dinner')
 })
 
-test('WhatsApp group breakdown and friend nudge stay concise and include /pay link', () => {
+test('WhatsApp group breakdown card and friend DM are formatted cleanly', () => {
   const group = buildGroupWhatsAppText({
     title: 'Team dinner',
     totalPaise: 100_000,
     ownerSharePaise: 20_000,
+    mode: 'equal',
     shares: [
-      { participant_name: 'Friend A', share_paise: 20_000, pending_paise: 20_000, status: 'pending' },
-      { participant_name: 'Friend B', share_paise: 20_000, pending_paise: 0, status: 'settled' },
+      { participant_name: 'Rahul', share_paise: 20_000, pending_paise: 20_000, status: 'pending' },
+      { participant_name: 'Priya', share_paise: 20_000, pending_paise: 0, status: 'settled' },
     ],
     vpa: 'test@okaxis',
     ownerName: 'Test Owner',
   })
-  assert.match(group, /\*Team dinner\*/)
-  assert.match(group, /Friend A: ₹200/)
-  assert.match(group, /Friend B: ₹200 \(settled\)/)
-  assert.match(group, /https:\/\/flash-expense-tracker\.vercel\.app\/pay\?pa=test%40okaxis&am=200/)
+  assert.match(group, /\*Team dinner\* — ₹1,000/)
+  assert.match(group, /Split equally \(3 people · ₹200 each\)/)
+  assert.match(group, /• You — ₹200 ✅/)
+  assert.match(group, /• Priya — ₹200 ✅/)
+  assert.match(group, /• Rahul — ₹200$|^• Rahul — ₹200\n/m)
+  assert.match(group, /Pay via UPI: https:\/\/flash-expense-tracker\.vercel\.app\/pay\?pa=test%40okaxis&am=200/)
+  assert.match(group, /UPI ID: test@okaxis/)
 
   const nudge = buildFriendNudgeText({
     title: 'Team dinner',
-    friendName: 'Friend A',
+    friendName: 'Rahul',
     pendingPaise: 20_000,
     vpa: 'test@okaxis',
     ownerName: 'Test Owner',
   })
-  assert.match(nudge, /Hey Friend A/)
-  assert.match(nudge, /₹200/)
-  assert.match(nudge, /\/pay\?pa=test%40okaxis&am=200/)
+  assert.match(nudge, /Hi Rahul! Your share for \*Team dinner\* is ₹200\./)
+  assert.match(nudge, /Pay via UPI: https:\/\/flash-expense-tracker\.vercel\.app\/pay\?pa=test%40okaxis&am=200/)
+  assert.match(nudge, /UPI ID: test@okaxis/)
 })
