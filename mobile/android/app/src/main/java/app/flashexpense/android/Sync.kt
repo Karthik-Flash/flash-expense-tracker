@@ -80,6 +80,9 @@ object Sync {
         val eng = engine(context)
         val now = System.currentTimeMillis()
         runCatching { Notify.postExpiryReminders(context, queue, now) }
+        if (!FlashNotificationListener.connected) {
+            runCatching { FlashNotificationListener.requestRebind(context) }
+        }
         if (canRead(context) && store.cursorMs != null) {
             try {
                 scan(context, store, queue, eng, now)

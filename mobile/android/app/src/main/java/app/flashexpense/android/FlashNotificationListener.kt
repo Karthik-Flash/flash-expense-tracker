@@ -41,16 +41,36 @@ class FlashNotificationListener : NotificationListenerService() {
         if (pkg == packageName) return
         val notif = sbn.notification ?: return
         val flags = notif.flags
-        if ((flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
         if ((flags and Notification.FLAG_ONGOING_EVENT) != 0) return
 
         val parser = runCatching { Sync.notifParser(applicationContext) }.getOrNull() ?: return
         if (!parser.isSupportedPackage(pkg)) return
+        val appCode = parser.appOf(pkg) ?: pkg.substringAfterLast('.')
 
         val extras = notif.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
+        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } }
+            ?: emptyList()
+        val isGroupSummary = (flags and Notification.FLAG_GROUP_SUMMARY) != 0
+        if (isGroupSummary) {
+            val hasChild = runCatching {
+                sbn.groupKey != null && activeNotifications?.any {
+                    it.packageName == pkg &&
+                        it.groupKey == sbn.groupKey &&
+                        (it.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0
+                } == true
+            }.getOrDefault(false)
+            if (textLines.size >= 2 || hasChild || (textLines.isEmpty() && text.isNullOrBlank() && bigText.isNullOrBlank())) {
+                executor.execute {
+                    runCatching { SmsQueue(applicationContext).use { it.log("notif_ignored", "$appCode:group_summary") } }
+                }
+                return
+            }
+        }
         val sbnKey = sbn.key ?: "$pkg:${sbn.id}"
         val postTimeMs = if (sbn.postTime > 0L) sbn.postTime else System.currentTimeMillis()
         val notifWhenMs = notif.`when`
@@ -60,29 +80,46 @@ class FlashNotificationListener : NotificationListenerService() {
         executor.execute {
             runCatching {
                 val store = Store(appContext)
-                if (store.user == null || !store.connected) return@execute
-                val outcome = parser.parseNotification(pkg, title, text, bigText, postTimeMs)
-                if (outcome !is ParseOutcome.Parsed || !outcome.event.isMoney) return@execute
+                if (store.user == null || !store.connected) {
+                    SmsQueue(appContext).use { it.log("notif_ignored", "$appCode:not_connected") }
+                    return@execute
+                }
+                val outcome = parser.parseNotification(pkg, title, text, bigText, postTimeMs, subText, textLines)
+                if (outcome !is ParseOutcome.Parsed || !outcome.event.isMoney) {
+                    val reason = when (outcome) {
+                        is ParseOutcome.Unknown -> outcome.detail ?: outcome.reason
+                        is ParseOutcome.Parsed -> "not_money"
+                    }
+                    SmsQueue(appContext).use { it.log("notif_ignored", "$appCode:$reason") }
+                    return@execute
+                }
 
-                val combined = listOfNotNull(
-                    title?.let(Wire::normalBody)?.takeIf { it.isNotEmpty() },
-                    (bigText?.takeIf { it.isNotBlank() } ?: text)?.let(Wire::normalBody)?.takeIf { it.isNotEmpty() },
-                ).distinct().joinToString(" | ")
+                val combined = (
+                    listOfNotNull(
+                        title?.let(Wire::normalBody)?.takeIf { it.isNotEmpty() },
+                        (bigText?.takeIf { it.isNotBlank() } ?: text)?.let(Wire::normalBody)?.takeIf { it.isNotEmpty() },
+                    ) + textLines.map(Wire::normalBody).filter { it.isNotEmpty() }
+                    ).distinct().joinToString(" | ")
 
-                val queue = SmsQueue(appContext)
-                val queued = queue.enqueueParsedNotification(
-                    packageName = pkg,
-                    sbnKey = sbnKey,
-                    combinedText = combined,
-                    parsed = outcome.event,
-                    postTimeMs = postTimeMs,
-                    notifWhenMs = notifWhenMs,
-                ) ?: return@execute
+                SmsQueue(appContext).use { queue ->
+                    val queued = queue.enqueueParsedNotification(
+                        packageName = pkg,
+                        sbnKey = sbnKey,
+                        combinedText = combined,
+                        parsed = outcome.event,
+                        postTimeMs = postTimeMs,
+                        notifWhenMs = notifWhenMs,
+                    )
+                    if (queued == null) {
+                        queue.log("notif_ignored", "${outcome.event.bank}:duplicate_repost")
+                        return@execute
+                    }
 
-                store.lastSmsSeenMs = maxOf(store.lastSmsSeenMs ?: 0L, postTimeMs)
-                queue.log("notif_live", outcome.event.bank)
-                Notify.postInstant(appContext, queue, queued)
-                Work.upload(appContext, "notif")
+                    store.lastSmsSeenMs = maxOf(store.lastSmsSeenMs ?: 0L, postTimeMs)
+                    queue.log("notif_live", outcome.event.bank)
+                    Notify.postInstant(appContext, queue, queued)
+                    Work.upload(appContext, "notif")
+                }
             }.onFailure {
                 Log.w(TAG, "notif_parse_err ${it.javaClass.simpleName}")
             }
