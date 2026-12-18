@@ -473,3 +473,13 @@ All routes require user JWT + `Idempotency-Key` via `ops.write()`, enforce stric
 - `PUT /api/v1/splits/{split_id}/shares/{share_id}/settle`: settle a friend's share (full or partial `settled_paise`; optional `settled_txn_id` links an incoming credit and marks it `payback` if no owner role is set yet).
 - `DELETE /api/v1/splits/{split_id}/shares/{share_id}/settle`: reset a share back to `pending`.
 - `GET /api/v1/sync/snapshot`: includes `splits[]` with nested `shares[]` (`pending_paise`, `settled_total_paise`, `status`).
+
+## UpgradePhase 4 Additions — Bills, Return-Window & Warranty Vault (D-179)
+
+All 5 routes require user JWT (writes use `Idempotency-Key` via `ops.write()`), are strictly scoped to `owner_id`, and are enforced across all **64 OpenAPI routes** in `test_isolation.py`:
+- `GET /api/v1/attachments`: list all bills, return windows, and warranties owned by the caller.
+- `POST /api/v1/transactions/{txn_id}/attachments` (`201`): attach receipt/invoice/warranty metadata (`label`, `merchant_note`, `return_until_date`, `warranty_until_date`) and optional base64-encoded compressed image/PDF (`image/jpeg`, `image/png`, `image/webp`, `application/pdf`, `<= 5 MB`) stored privately under `{owner_id}/{txn_id}/{uuid}.{ext}` in Supabase Storage bucket `receipts`.
+- `PATCH /api/v1/attachments/{attachment_id}`: edit return/warranty dates, label, or note.
+- `GET /api/v1/attachments/{attachment_id}/url`: mint a short-lived signed download URL (5 min) for an owned attachment file (`404` if metadata-only or another user's ID).
+- `DELETE /api/v1/attachments/{attachment_id}`: delete attachment row and best-effort remove its storage object.
+- `GET /api/v1/sync/snapshot`: includes lightweight `attachments[]` metadata (`id`, `transaction_id`, `label`, `merchant_note`, `return_until_date`, `warranty_until_date`, `has_file`, `mime_type`, `size_bytes`) for offline expiry reminders.

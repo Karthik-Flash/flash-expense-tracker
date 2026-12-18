@@ -6,7 +6,20 @@ Status, open items and where things are. Updated after every task. The commands 
 
 ## Status
 
-**UpgradePhase 3.1 implemented on `feat/phase3.1-swipe-nav-split-ux-categorise-v2`** (18 Dec 2026):
+**UpgradePhase 4 + P0 Fixes implemented on `feat/phase4-p0-fixes-split-ux-bills-ocr`** (18 Dec 2026):
+Fixed two Galaxy A55 P0 bugs (D-177: full-width `QuickCategoriseActivity` bottom sheet configured
+after `setContentView()` with nav-bar insets + race-safe `SmsQueue.markUploaded()` quick-action
+promotion and non-poisoning `/ingest/actions` 404 handling so one-tap `Paid back` sticks across
+`recompute()`), upgraded Bill Splitting UX (D-178: real profile name instead of "You", crisp
+single-path WhatsApp icon, tall Splitwise-style `Split.tsx`, People tap-to-edit + 5s Undo toast +
+collapsible `Recently settled`), and shipped **Bills, Return-Window & Warranty Vault + On-Device
+ML Kit OCR** (D-179, D-180: migration `0023` `attachments` with RLS + private Supabase Storage
+`receipts` bucket + 5 routes across 64-route `test_isolation.py`, Android `ReceiptOcrPlugin.kt`
+with pinned ML Kit `16.0.1` + pure-Kotlin `ReceiptParser.kt` + offline `WorkManager` expiry
+reminders, live `Bills & Warranties` Left Drawer hub, `Scan receipt` prefill in `+ Add`, and
+expiring To-do cards).
+
+**UpgradePhase 3.1 merged to `main`** (18 Dec 2026):
 Overhauled navigation (Left Pro Hub drawer, 4-tab bottom bar `Home · Transactions · Insights · To-do`,
 and Predictive-Back-safe horizontal swipe navigation across tabs + swipe-right on Home to open
 drawer, D-174), simplified & beautified Bill Splitting (`Equal | Exact ₹ | Itemized`, masked-VPA-free
@@ -68,8 +81,8 @@ per-credit answers, the back button, categorise-1.4.0, To-do clean-up and weekly
 Tags: `phase-5-done`, `phase-5-final`, `phase-5-wrapped`.
 
 Engine versions: `hdfc-1.3.0`, `sbi-1.1.0`, `generic-1.1.0`, `notif-1.0.0`, `stmt-hdfc-1.1.0`,
-`merchant-1.2.0`, `reconcile-1.8.0`, `categorise-2.0.0`. Alembic head: `0022`. Decisions:
-D-001 to D-176 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
+`merchant-1.2.0`, `reconcile-1.8.0`, `categorise-2.0.0`. Alembic head: `0023`. Decisions:
+D-001 to D-180 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
 [CHANGELOG.md](CHANGELOG.md). The per-task log of Phases 0 to 5 is in git history (tag
 `phase-5-final`).
 

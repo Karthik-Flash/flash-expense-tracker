@@ -4,9 +4,13 @@ Plain words for everyone who uses Flash (5C, D-132; updated UpgradePhase 1 & 2, 
 The app shows the same under Insights > Profile, "What Flash stores", and on the sign-in screen.
 This is the basis for the Play Store privacy policy.
 
-- **Payment notification and bank SMS parsing run 100% on your phone.** Raw notification text
-  and raw SMS text never leave your device and are never stored on our servers. Never one-time
-  passwords (OTPs), never collect/payment requests, never promotions, never personal chats.
+- **Payment notification, bank SMS parsing, and receipt OCR run 100% on your phone.** Raw
+  notification text, raw SMS text, and raw OCR text never leave your device and are never stored
+  on our servers. Never one-time passwords (OTPs), never collect/payment requests, never
+  promotions, never personal chats.
+- **Bills & warranties (optional).** If you attach a receipt photo or PDF, it is compressed on
+  your phone (≤5 MB) and stored in a private bucket under your account (`{owner_id}/...`), viewed
+  only via short-lived 5-minute signed URLs, and deleted when you delete the bill or your account.
 - **Only extracted payment details are synced.** For each parsed payment notification, bank SMS,
   or manual entry, the Android app uploads only structured fields: amount, timestamp, direction,
   bank/UPI app code, account last 4 digits, channel, payee text, canonical payment reference,
