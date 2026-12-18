@@ -107,12 +107,14 @@ export function AddTxnSheet({ onClose }: { onClose: () => void }) {
       setDirection('debit')
 
       const catLabel = validCat ? cats.find((c) => c.slug === validCat)?.name ?? null : null
+      const effectiveCat = validCat ?? category
+      const scannedNoun = effectiveCat === 'food_drinks' ? (items.length === 1 ? 'dish' : 'dishes') : items.length === 1 ? 'item' : 'items'
       const hits = [
         res.amount_paise ? 'amount' : null,
         res.merchant ? 'merchant' : null,
         catLabel,
         res.date ? 'date' : null,
-        items.length ? `${items.length} ${items.length === 1 ? 'dish' : 'dishes'}` : null,
+        items.length ? `${items.length} ${scannedNoun}` : null,
         res.return_days_hint ? `${res.return_days_hint}d return` : null,
         res.warranty_months_hint ? `${res.warranty_months_hint}m warranty` : null,
       ].filter(Boolean)

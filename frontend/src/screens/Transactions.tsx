@@ -4,13 +4,14 @@ import type { CreditAnswer, Sender, Txn } from '../api/types.ts'
 import { actions, creditMark, deletedTxnIds, discard, enqueue, isStuck, markFor, markText, mergedAttachments, pendingManualTxns, personMark, retry, senderMark, shownName, STUCK_MS, timing, undo, useOutbox, waitingLabels, type Op } from '../data/outbox.ts'
 import { OpSheet } from './Sync.tsx'
 import { usePeople, useSnapshot } from '../data/store.ts'
-import { currentMonth, dayKey, dayLabel, fullLabel, txnClockTime } from '../lib/dates.ts'
+import { currentMonth, dayKey, dayLabel, fullLabel, today, txnClockTime } from '../lib/dates.ts'
 import { rupees } from '../lib/money.ts'
 import { provisionalTxn, takeCategoryOpen } from '../provisional.ts'
 import { useApp, useNav } from '../state.tsx'
 import { Button, CategoryTile, Empty, Freshness, Icon, Loaded, MenuButton, Money, MonthSwitcher, RowButton, Section, Sheet } from '../ui.tsx'
 import { asksPaidBack, countsInSpent, inCategory, investmentTag, labelName, leftFor, matches, monthTxns, partyWord, paybackLines, personKey, senderOfCredit } from './derive.ts'
 import { isCredit, nameOf, roleText, subtitle } from './common.ts'
+import { daysUntil, formatCountdown } from '../lib/bills.ts'
 import { takeSplitOpen } from '../lib/splits.ts'
 import { InlineSplitBillCard } from './BillPreview.tsx'
 import { AttachBillView } from './Bills.tsx'
@@ -315,7 +316,7 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
           )}
           {primaryBill?.local_ref_key && (
             <div className="mt-4">
-              <InlineSplitBillCard bill={primaryBill} />
+              <InlineSplitBillCard bill={primaryBill} isFood={txn.category === 'food_drinks'} />
             </div>
           )}
           <div className="mt-5 grid grid-cols-2 gap-2">
@@ -327,7 +328,25 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
                   {txnSplit ? `Manage split (${txnSplit.pending_paise > 0 ? `${rupees(txnSplit.pending_paise, true)} owed` : 'Settled'})` : 'Split bill'}
                 </Button>
                 <Button className="col-span-2" onClick={() => setStep({ kind: 'bill' })}>
-                  {txnBills.length > 0 ? `Bills & warranty (${txnBills.length})` : 'Attach bill / warranty'}
+                  {txnBills.length === 0 ? (
+                    'Attach bill / warranty'
+                  ) : txnBills.length >= 2 ? (
+                    `Edit bills & warranty (${txnBills.length})`
+                  ) : (() => {
+                    const b = primaryBill
+                    const hasDates = Boolean(b?.return_until_date || b?.warranty_until_date)
+                    if (!hasDates) return 'Add return / warranty'
+                    const tIso = today()
+                    const rd = daysUntil(b?.return_until_date, tIso)
+                    const wd = daysUntil(b?.warranty_until_date, tIso)
+                    const badges = [
+                      rd !== null && rd >= 0 ? formatCountdown(rd, 'return').text.replace('Return ends in ', '').replace('Return ', '') : null,
+                      wd !== null && wd >= 0 ? formatCountdown(wd, 'warranty').text.replace('Warranty · ', '') : null,
+                    ].filter(Boolean)
+                    return badges.length > 0
+                      ? `Edit return & warranty · ${badges.join(' · ')}`
+                      : 'Edit return & warranty'
+                  })()}
                 </Button>
               </>
             )}

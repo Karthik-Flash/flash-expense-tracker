@@ -288,7 +288,9 @@ export function BillsSheet({ onClose }: { onClose: () => void }) {
               const wd = daysUntil(att.warranty_until_date, todayIso)
               const rBadge = rd !== null ? formatCountdown(rd, 'return') : null
               const wBadge = wd !== null ? formatCountdown(wd, 'warranty') : null
-              const dishCount = att.line_items?.length ?? 0
+              const itemCount = att.line_items?.length ?? 0
+              const isFoodBill = txn?.category === 'food_drinks'
+              const itemNoun = isFoodBill ? (itemCount === 1 ? 'dish' : 'dishes') : itemCount === 1 ? 'item' : 'items'
               const hasPhoto = Boolean(att.local_ref_key || att.has_file)
               return (
                 <li
@@ -318,7 +320,7 @@ export function BillsSheet({ onClose }: { onClose: () => void }) {
                       <p className="mt-0.5 text-xs text-muted">
                         {att.label}
                         {timeUtc ? ` · ${dayLabel(timeUtc)}` : ''}
-                        {dishCount > 0 ? ` · ${dishCount} ${dishCount === 1 ? 'dish' : 'dishes'}` : ''}
+                        {itemCount > 0 ? ` · ${itemCount} ${itemNoun}` : ''}
                       </p>
                       {(att.pending || att.failed) && (
                         <span
@@ -563,9 +565,10 @@ export function AttachBillView({
       if (res.merchant && note === nameOf(txn)) setNote(res.merchant)
       const items = (res.line_items ?? []).filter((i) => i.name && i.amount_paise > 0)
       setLineItems(items)
+      const attachNoun = txn.category === 'food_drinks' ? (items.length === 1 ? 'dish' : 'dishes') : items.length === 1 ? 'item' : 'items'
       setScanMsg(
         items.length > 0
-          ? `Linked locally · ${items.length} ${items.length === 1 ? 'dish' : 'dishes'} ready for Split.`
+          ? `Linked locally · ${items.length} ${attachNoun} ready for Split.`
           : source === 'gallery'
             ? 'Linked to Gallery photo on this phone.'
             : 'Saved bill photo on this phone.',

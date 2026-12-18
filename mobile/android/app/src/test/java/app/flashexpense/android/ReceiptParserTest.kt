@@ -357,6 +357,59 @@ class ReceiptParserTest {
     }
 
     @Test
+    fun restaurantBillNoisyMlKitSplitColumnsAndSlashedZeroStillExtractsAllFourDishes() {
+        // Simulates real-device ML Kit quirks: thin dashed dividers (h=3), slight Y tilt across
+        // 3 columns, descender height differences, `1OO.OO` slashed zero, `120,00` comma-as-dot,
+        // `180.0` single decimal, and `l00` / dropped `.00` after `x2`.
+        val lines = listOf(
+            OcrLine("UDUPI DARSHINI CAFE", left = 80, top = 60, right = 480, bottom = 104),
+            OcrLine("----------------", left = 80, top = 190, right = 240, bottom = 193),
+            OcrLine("----------------", left = 250, top = 190, right = 420, bottom = 193),
+            OcrLine("----------------", left = 430, top = 190, right = 740, bottom = 193),
+            OcrLine("Bill No: 4092", left = 80, top = 216, right = 260, bottom = 240),
+            OcrLine("Date: 18-Dec-2026", left = 460, top = 216, right = 720, bottom = 240),
+            OcrLine("----------------------------------------", left = 80, top = 258, right = 740, bottom = 261),
+            // Row 1: single decimal `180.0` + slight tilt
+            OcrLine("Masala Dosa", left = 80, top = 294, right = 260, bottom = 318),
+            OcrLine("x2", left = 360, top = 300, right = 398, bottom = 318),
+            OcrLine("180.0", left = 640, top = 304, right = 740, bottom = 326),
+            // Row 2: tall descender `Paneer Biryani` + `260.OO` slashed zero
+            OcrLine("Paneer Biryani", left = 80, top = 336, right = 300, bottom = 368),
+            OcrLine("x1", left = 360, top = 342, right = 398, bottom = 360),
+            OcrLine("260.OO", left = 640, top = 344, right = 740, bottom = 366),
+            // Row 3: comma-as-decimal `120,00` + leading `I` -> `1`
+            OcrLine("Filter Coffee", left = 80, top = 382, right = 280, bottom = 406),
+            OcrLine("x3", left = 360, top = 388, right = 398, bottom = 406),
+            OcrLine("I20,00", left = 640, top = 390, right = 740, bottom = 412),
+            // Row 4: dropped `.00` (`100`) after `x2`
+            OcrLine("Fresh Lime Soda", left = 80, top = 428, right = 310, bottom = 452),
+            OcrLine("x2", left = 360, top = 434, right = 398, bottom = 452),
+            OcrLine("100", left = 660, top = 434, right = 740, bottom = 456),
+            OcrLine("Sub-Total", left = 80, top = 474, right = 230, bottom = 498),
+            OcrLine("660.00", left = 640, top = 476, right = 740, bottom = 500),
+            OcrLine("CGST 2.5%", left = 80, top = 514, right = 220, bottom = 538),
+            OcrLine("16.50", left = 660, top = 516, right = 740, bottom = 540),
+            OcrLine("SGST 2.5%", left = 80, top = 554, right = 220, bottom = 578),
+            OcrLine("16.50", left = 660, top = 556, right = 740, bottom = 580),
+            OcrLine("NET PAYABLE", left = 80, top = 610, right = 280, bottom = 640),
+            OcrLine("Rs.693.00", left = 600, top = 614, right = 750, bottom = 644),
+        )
+
+        val got = ReceiptParser.parseLines(lines)
+        assertEquals(69_300L, got.amountPaise)
+        assertEquals("Udupi Darshini Cafe", got.merchant)
+        assertEquals(
+            listOf(
+                ParsedLineItem("Masala Dosa", 2, 18_000L),
+                ParsedLineItem("Paneer Biryani", 1, 26_000L),
+                ParsedLineItem("Filter Coffee", 3, 12_000L),
+                ParsedLineItem("Fresh Lime Soda", 2, 10_000L),
+            ),
+            got.lineItems,
+        )
+    }
+
+    @Test
     fun repairOcrTextFixesWordsWithoutCorruptingCodesAndSpecificDomainStemsBeatMart() {
         assertEquals("FOOTWEAR ELECTRONICS", ReceiptParser.repairOcrText("F00TWEAR ELECTR0NICS"))
         assertEquals("HOTEL SHOES", ReceiptParser.repairOcrText("H0TEL SH0ES"))

@@ -81,10 +81,11 @@ object ReceiptParser {
     )
 
     // OCR amount reassembly regexes (run after stripping dates, phones, GSTIN, invoice nos).
-    private val ZERO_IN_NUM_RE = Regex("(?<=[\\d,.])[Oo](?=[\\d,.]|\\b)")
+    private val ZERO_IN_NUM_RE = Regex("(?<=[\\d,.])[Oo]+(?=[\\d,.]|\\b)")
     private val ZERO_AFTER_CUR_RE = Regex("(?<=Rs\\.?\\s?|INR\\s?|\u20B9\\s?)[Oo](?=[\\d,.])", RegexOption.IGNORE_CASE)
+    private val LEADING_ONE_IN_NUM_RE = Regex("(?<=^|\\s)[Il|](?=\\d{1,4}[.,]\\d{1,2}\\b)")
     private val SPLIT_COMMA_RE = Regex("(\\d)\\s*,\\s*(\\d{2,3}(?:\\b|[.,]))")
-    private val SPLIT_DECIMAL_SPACE_RE = Regex("(\\d)\\s*\\.\\s*(\\d{2})\\b")
+    private val SPLIT_DECIMAL_SPACE_RE = Regex("(\\d)\\s*\\.\\s*(\\d{1,2})\\b")
     private val CUR_SPLIT_SPACE_RE = Regex(
         "(Rs\\.?|INR|\u20B9)\\s*(\\d{1,2})\\s+[.,]?\\s*(\\d{3}(?:\\.\\d{1,2})?)\\b",
         RegexOption.IGNORE_CASE,
@@ -93,6 +94,8 @@ object ReceiptParser {
         "(?<!\\d)(\\d{1,3})\\.(\\d{2,3}(?:\\.\\d{2,3})*\\.\\d{1,2})(?!\\d)",
     )
     private val COMMA_AS_DECIMAL_RE = Regex("(?<!\\d)(\\d{1,3}(?:,\\d{2,3})+),(\\d{2})(?!\\d)")
+    private val SINGLE_COMMA_DECIMAL_RE = Regex("(?<![\\d,])(\\d{1,5}),(\\d{2})(?!\\d)")
+    private val COLON_DECIMAL_RE = Regex("(?<![\\d:])(\\d{3,5}):(\\d{2})(?!\\d)")
 
     private val CURRENCY_AMT_RE = Regex(
         "(?:(?:Rs\\.?|INR|\u20B9)\\s*)(\\d{1,3}(?:,\\d{2,3})*(?:\\.\\d{1,2})?|\\d+(?:\\.\\d{1,2})?)",
@@ -187,9 +190,10 @@ object ReceiptParser {
         "tendered", "net", "gross", "round off", "rounding", "payable", "bill", "invoice", "receipt",
     )
     private val ITEM_ANY_AMT_RE = Regex(
-        "(?:(?:Rs\\.?|INR|\u20B9)\\s*)(\\d{1,3}(?:,\\d{2,3})*(?:\\.\\d{1,2})?|\\d+(?:\\.\\d{1,2})?)|(?<![A-Za-z0-9./-])(\\d{1,3}(?:,\\d{2,3})*\\.\\d{2}|\\d+\\.\\d{2})(?![A-Za-z0-9./-])",
+        "(?:(?:Rs\\.?|INR|\u20B9)\\s*)(\\d{1,3}(?:,\\d{2,3})*(?:\\.\\d{1,2})?|\\d+(?:\\.\\d{1,2})?)|(?<![A-Za-z0-9./-])(\\d{1,3}(?:,\\d{2,3})*\\.\\d{1,2}|\\d+\\.\\d{1,2})(?![A-Za-z0-9./-])",
         RegexOption.IGNORE_CASE,
     )
+    private val ITEM_TRAILING_INT_RE = Regex("^(.*\\S)\\s+(\\d{1,5})\\s*$")
 
     private val DATE_ISO_RE = Regex("\\b(20\\d{2})[-/.](0?[1-9]|1[0-2])[-/.](0?[1-9]|[12]\\d|3[01])\\b")
     private val DATE_DMY_RE = Regex("\\b(0?[1-9]|[12]\\d|3[01])[-/.](0?[1-9]|1[0-2])[-/.](20\\d{2}|\\d{2})\\b")
@@ -348,28 +352,50 @@ object ReceiptParser {
             .filter { it.text.isNotEmpty() }
         if (clean.isEmpty()) return emptyList()
 
-        val sortedHeights = clean.map { it.height }.sorted()
-        val medianHeight = sortedHeights[sortedHeights.size / 2].toDouble().coerceAtLeast(1.0)
-        val yTol = (medianHeight * 0.6).coerceAtLeast(4.0)
+        // Exclude tiny dashed divider lines from medianHeight so they never collapse row tolerance.
+        val textHeights = clean
+            .filter { !DIVIDER_LINE_RE.matches(it.text) && it.text.length >= 2 }
+            .map { it.height }
+            .sorted()
+            .ifEmpty { clean.map { it.height }.sorted() }
+        val medianHeight = textHeights[textHeights.size / 2].toDouble().coerceAtLeast(1.0)
+        val yTol = (medianHeight * 0.65).coerceAtLeast(4.0)
 
         val sorted = clean.sortedWith(compareBy<OcrLine> { it.centerY }.thenBy { it.left })
         val groups = ArrayList<MutableList<OcrLine>>()
         var anchorY = sorted[0].centerY
+        var anchorTop = sorted[0].top
+        var anchorBottom = sorted[0].bottom
         var anchorMaxH = sorted[0].height
         var current = ArrayList<OcrLine>().apply { add(sorted[0]) }
         groups.add(current)
 
+        fun horizontallyDisjoint(grp: List<OcrLine>, cand: OcrLine): Boolean {
+            val candW = (cand.right - cand.left).coerceAtLeast(1)
+            return grp.none { other ->
+                val otherW = (other.right - other.left).coerceAtLeast(1)
+                val overlapX = min(other.right, cand.right) - max(other.left, cand.left)
+                overlapX >= min(candW, otherW) * 0.5
+            }
+        }
+
         for (i in 1 until sorted.size) {
             val line = sorted[i]
-            val localTol = max(yTol, min(line.height, anchorMaxH) * 0.5)
-            if (abs(line.centerY - anchorY) <= localTol) {
+            val localTol = max(yTol, min(line.height, anchorMaxH) * 0.55)
+            val overlapY = min(line.bottom, anchorBottom) - max(line.top, anchorTop)
+            val sharesBand = overlapY >= min(line.height, anchorMaxH) * 0.35
+            if ((abs(line.centerY - anchorY) <= localTol || sharesBand) && horizontallyDisjoint(current, line)) {
                 current.add(line)
                 anchorY = current.map { it.centerY }.average()
+                anchorTop = min(anchorTop, line.top)
+                anchorBottom = max(anchorBottom, line.bottom)
                 anchorMaxH = max(anchorMaxH, line.height)
             } else {
                 current = ArrayList<OcrLine>().apply { add(line) }
                 groups.add(current)
                 anchorY = line.centerY
+                anchorTop = line.top
+                anchorBottom = line.bottom
                 anchorMaxH = line.height
             }
         }
@@ -396,10 +422,11 @@ object ReceiptParser {
      */
     private fun normalizeAmountText(cleanedLine: String): String {
         var s = cleanedLine
-        repeat(2) {
-            s = ZERO_IN_NUM_RE.replace(s, "0")
+        repeat(4) {
+            s = ZERO_IN_NUM_RE.replace(s) { m -> "0".repeat(m.value.length) }
             s = ZERO_AFTER_CUR_RE.replace(s, "0")
         }
+        s = LEADING_ONE_IN_NUM_RE.replace(s, "1")
         repeat(2) {
             s = SPLIT_COMMA_RE.replace(s) { m -> "${m.groupValues[1]},${m.groupValues[2]}" }
         }
@@ -413,6 +440,8 @@ object ReceiptParser {
             "${m.groupValues[1]},$intTail.$frac"
         }
         s = COMMA_AS_DECIMAL_RE.replace(s) { m -> "${m.groupValues[1]}.${m.groupValues[2]}" }
+        s = SINGLE_COMMA_DECIMAL_RE.replace(s) { m -> "${m.groupValues[1]}.${m.groupValues[2]}" }
+        s = COLON_DECIMAL_RE.replace(s) { m -> "${m.groupValues[1]}.${m.groupValues[2]}" }
         return s
     }
 
@@ -656,13 +685,28 @@ object ReceiptParser {
             norm = normalizeAmountText(norm)
 
             val matches = ITEM_ANY_AMT_RE.findAll(norm).toList()
-            if (matches.isEmpty()) continue
-            val lastMatch = matches.last()
-            val numStr = lastMatch.groupValues[1].ifEmpty { lastMatch.groupValues[2] }
-            val hasCurrency = lastMatch.groupValues[1].isNotEmpty()
-            val amountPaise = parseRupeeNumber(numStr, allowLargeInteger = hasCurrency) ?: continue
-
-            var labelPart = norm.substring(0, lastMatch.range.first).trim()
+            val amountPaise: Long
+            var labelPart: String
+            if (matches.isNotEmpty()) {
+                val lastMatch = matches.last()
+                val numStr = lastMatch.groupValues[1].ifEmpty { lastMatch.groupValues[2] }
+                val hasCurrency = lastMatch.groupValues[1].isNotEmpty()
+                amountPaise = parseRupeeNumber(numStr, allowLargeInteger = hasCurrency) ?: continue
+                labelPart = norm.substring(0, lastMatch.range.first).trim()
+            } else {
+                // Fallback when ML Kit drops `.00` on an item row that carries an explicit qty (`x2 100`).
+                val hasQty = ITEM_QTY_X_RE.containsMatchIn(norm) ||
+                    ITEM_X_QTY_RE.containsMatchIn(norm) ||
+                    ITEM_QTY_WORD_RE.containsMatchIn(norm)
+                if (!hasQty) continue
+                val tm = ITEM_TRAILING_INT_RE.matchEntire(norm) ?: continue
+                val beforeInt = tm.groupValues[1].trim()
+                if (!ITEM_QTY_X_RE.containsMatchIn(beforeInt) && !ITEM_X_QTY_RE.containsMatchIn(beforeInt) && !ITEM_QTY_WORD_RE.containsMatchIn(beforeInt)) {
+                    continue
+                }
+                amountPaise = parseRupeeNumber(tm.groupValues[2], allowLargeInteger = false) ?: continue
+                labelPart = beforeInt
+            }
             if (labelPart.count { it.isLetter() } < 2) continue
 
             // Extract qty from `x2`, `2x`, `(x2)`, `qty: 2`, or `<qty> <rate.dd>`, or trailing `<qty>`

@@ -114,12 +114,13 @@ export function SplitView({
   const ownerParam = ownerDisplayName === 'Me' ? null : ownerDisplayName
   const defaultTitle = cleanSplitTitle(split?.note, nameOf(txn))
   const scannedItems = bill?.line_items ?? []
+  const isFood = txn.category === 'food_drinks'
+  const itemLabelPlural = isFood ? 'dishes' : 'items'
+  const itemLabelSingular = isFood ? 'dish' : 'item'
 
   const [editing, setEditing] = useState(!split)
-  const [mode, setMode] = useState<UiSplitMode>(() => {
-    if (split) return split.mode === 'itemized' ? 'itemized' : 'equal'
-    return scannedItems.length > 0 ? 'itemized' : 'equal'
-  })
+  const [mode, setMode] = useState<UiSplitMode>(split?.mode === 'itemized' ? 'itemized' : 'equal')
+  const [dishesOpen, setDishesOpen] = useState(false)
   const [titleDraft, setTitleDraft] = useState(defaultTitle)
   const [ownerLocked, setOwnerLocked] = useState(false)
   const [ownerText, setOwnerText] = useState(() => (split ? formatUpiAmount(split.owner_share_paise) : ''))
@@ -156,7 +157,7 @@ export function SplitView({
   const headcount = friends.length + 1
   const friendSlotIds = friends.map((f) => `f:${f.id}`)
   const allSlotIds = ['owner', ...friendSlotIds]
-  const usingDishes = mode === 'itemized' && dishes.length > 0
+  const usingDishes = mode === 'itemized' && dishesOpen && dishes.length > 0
 
   const dishCalc = usingDishes
     ? computeDishSplit(
@@ -227,6 +228,7 @@ export function SplitView({
   }
 
   const addDish = () => {
+    setDishesOpen(true)
     setDishes((prev) => {
       const nextId = (prev.at(-1)?.id ?? 0) + 1
       return [...prev, { id: nextId, name: '', qty: 1, amountText: '', paise: 0, eaterIds: [] }]
@@ -359,10 +361,10 @@ export function SplitView({
 
   const summaryPill = dishCalc
     ? dishCalc.unassignedCount > 0
-      ? `${dishCalc.unassignedCount} ${dishCalc.unassignedCount === 1 ? 'dish' : 'dishes'} unassigned`
+      ? `${dishCalc.unassignedCount} ${dishCalc.unassignedCount === 1 ? itemLabelSingular : itemLabelPlural} unassigned`
       : computedShares.length === 0
-        ? 'Assign a dish to a friend'
-        : 'All dishes assigned ✓'
+        ? `Assign ${isFood ? 'a dish' : 'an item'} to a friend`
+        : `All ${itemLabelPlural} assigned ✓`
     : allEqual
       ? `${rupees(balance.friendPaise[0] ?? computedOwnerShare, true)} / person`
       : balance.remainingPaise === 0
@@ -409,7 +411,7 @@ export function SplitView({
           <span className="shrink-0 text-xl font-bold tabular-nums">{rupees(txn.amount_paise, true)}</span>
         </div>
 
-        {bill?.local_ref_key && <InlineSplitBillCard bill={bill} />}
+        {bill?.local_ref_key && <InlineSplitBillCard bill={bill} isFood={isFood} />}
 
         {!upiVpa && (
           <div className="rounded-2xl border border-line bg-bg p-3.5">
@@ -586,7 +588,7 @@ export function SplitView({
                 [
                   ['equal', 'Equal'],
                   ['exact', 'Exact ₹'],
-                  ['itemized', dishes.length > 0 ? `Dishes (${dishes.length})` : 'Itemized'],
+                  ['itemized', 'Itemized'],
                 ] as const
               ).map(([m, label]) => (
                 <button
@@ -594,8 +596,16 @@ export function SplitView({
                   type="button"
                   aria-pressed={mode === m}
                   onClick={() => {
-                    if (m === 'equal') unlockAll()
-                    else setMode(m)
+                    if (m === 'equal') {
+                      setDishesOpen(false)
+                      unlockAll()
+                    } else if (m === 'exact') {
+                      setDishesOpen(false)
+                      setMode('exact')
+                    } else {
+                      setMode('itemized')
+                      if (dishes.length > 0) setDishesOpen(true)
+                    }
                   }}
                   className={`min-h-11 rounded-xl text-xs font-semibold transition ${mode === m ? 'bg-surface text-ink shadow-xs' : 'text-muted'}`}
                 >
@@ -603,6 +613,32 @@ export function SplitView({
                 </button>
               ))}
             </div>
+
+            {dishes.length > 0 && (
+              <button
+                type="button"
+                aria-expanded={usingDishes}
+                onClick={() => {
+                  if (usingDishes) {
+                    setDishesOpen(false)
+                    unlockAll()
+                  } else {
+                    setMode('itemized')
+                    setDishesOpen(true)
+                  }
+                }}
+                className={`flex min-h-11 w-full items-center justify-between rounded-2xl border px-4 text-xs font-semibold transition ${
+                  usingDishes
+                    ? 'border-accent/45 bg-accent/8 text-accent'
+                    : 'border-line bg-bg text-ink active:bg-press'
+                }`}
+              >
+                <span>
+                  Split by {itemLabelPlural} ({dishes.length})
+                </span>
+                <span aria-hidden="true">{usingDishes ? '▴' : '▾'}</span>
+              </button>
+            )}
 
             {mode === 'equal' && (
               <div className="flex min-h-[60px] items-center justify-between rounded-2xl border border-line bg-bg px-4 py-3">
@@ -670,7 +706,7 @@ export function SplitView({
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-base font-medium">{ownerDisplayName}</p>
                   <p className="text-xs text-muted">
-                    {usingDishes ? 'From assigned dishes' : ownerLocked ? 'Locked share' : 'Auto-balanced'}
+                    {usingDishes ? `From assigned ${itemLabelPlural}` : ownerLocked ? 'Locked share' : 'Auto-balanced'}
                   </p>
                 </div>
                 {usingDishes ? (
@@ -756,18 +792,18 @@ export function SplitView({
               </form>
             </div>
 
-            {mode === 'itemized' && (
+            {mode === 'itemized' && (dishesOpen || dishes.length === 0) && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <p className="text-xs font-semibold tracking-wide text-muted uppercase">
-                    {dishes.length > 0 ? 'Tap who had each dish' : 'Split by dish (optional)'}
+                    {dishes.length > 0 ? `Tap who had each ${itemLabelSingular}` : `Split by ${itemLabelSingular} (optional)`}
                   </p>
                   <button
                     type="button"
                     onClick={addDish}
                     className="min-h-9 rounded-full border border-line bg-bg px-3 text-xs font-medium text-accent active:bg-press"
                   >
-                    + Add dish
+                    + Add {itemLabelSingular}
                   </button>
                 </div>
 
