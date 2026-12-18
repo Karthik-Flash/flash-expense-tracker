@@ -3,31 +3,50 @@ package app.flashexpense.android
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.CheckBox
-import android.widget.FrameLayout
-import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+
+/**
+ * Pure layout specification for QuickCategoriseActivity (JVM-testable so the full-width bottom
+ * sheet window parameters and 2-column chip chunking can never regress into a collapsed dialog).
+ */
+object QuickSheetLayout {
+    const val WINDOW_WIDTH: Int = ViewGroup.LayoutParams.MATCH_PARENT
+    const val WINDOW_HEIGHT: Int = ViewGroup.LayoutParams.WRAP_CONTENT
+    const val WINDOW_GRAVITY: Int = Gravity.BOTTOM
+    const val DIM_AMOUNT: Float = 0.55f
+    const val COLUMNS: Int = 2
+
+    fun <T> chunkRows(items: List<T>, columns: Int = COLUMNS): List<List<T>> {
+        require(columns >= 1) { "columns must be >= 1" }
+        return items.chunked(columns)
+    }
+}
 
 /**
  * Lightweight, non-exported translucent native modal sheet launched from a debit notification's
- * "Categorise" button (UpgradePhase 2).
+ * "Categorise" button (UpgradePhase 2, hardened in D-177).
  *
  * Opens in <50 ms right over the current app without launching MainActivity or booting WebView.
- * Reads cached categories from local SQLite, lets the user tap a category (with an "Always for
- * [Payee]" toggle) or Ignore, cancels the notification, updates local merchant_cache when Always
- * is checked, queues/attaches the quick_action offline-safely, and finishes immediately.
+ * Configures the Dialog window AFTER setContentView() with MATCH_PARENT width, Gravity.BOTTOM,
+ * transparent background, 0.55f dim behind, and bottom navigation-bar insets so it renders as a
+ * spacious full-width bottom sheet on Samsung One UI and stock Android alike.
  */
 class QuickCategoriseActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -44,10 +63,7 @@ class QuickCategoriseActivity : AppCompatActivity() {
         val currentSlug = intent.getStringExtra(EXTRA_CURRENT_CATEGORY)?.takeIf { it.isNotBlank() }
         val isSuggested = intent.getBooleanExtra(EXTRA_IS_SUGGESTED, false)
 
-        window?.apply {
-            setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
-            setGravity(Gravity.BOTTOM)
-        }
+        setFinishOnTouchOutside(true)
 
         val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         val surfaceBg = if (dark) Color.parseColor("#18191D") else Color.parseColor("#FFFFFF")
@@ -62,28 +78,31 @@ class QuickCategoriseActivity : AppCompatActivity() {
         val queue = SmsQueue(this)
         val categories = queue.categories().filter { it.slug != "uncategorised" }
 
-        // Fullscreen translucent backdrop; tap outside dismisses cleanly.
-        val backdrop = FrameLayout(this).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-            setOnClickListener { finish() }
-        }
-
+        val baseBottomPad = dp(20)
+        val sidePad = dp(18)
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val pad = dp(20)
-            setPadding(pad, dp(16), pad, dp(22))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+            setPadding(sidePad, dp(14), sidePad, baseBottomPad)
             background = GradientDrawable().apply {
                 setColor(surfaceBg)
                 cornerRadii = floatArrayOf(
-                    dp(20).toFloat(), dp(20).toFloat(),
-                    dp(20).toFloat(), dp(20).toFloat(),
+                    dp(22).toFloat(), dp(22).toFloat(),
+                    dp(22).toFloat(), dp(22).toFloat(),
                     0f, 0f, 0f, 0f,
                 )
             }
-            isClickable = true // prevent clicks on sheet from hitting backdrop
+            isClickable = true
+        }
+
+        // Respect Samsung 3-button / gesture navigation bar insets cleanly.
+        ViewCompat.setOnApplyWindowInsetsListener(card) { v, insets ->
+            val navBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            v.setPadding(sidePad, dp(14), sidePad, baseBottomPad + navBottom)
+            insets
         }
 
         // Top drag pill
@@ -95,7 +114,7 @@ class QuickCategoriseActivity : AppCompatActivity() {
         }
         card.addView(
             pill,
-            LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+            LinearLayout.LayoutParams(dp(40), dp(4)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 bottomMargin = dp(14)
             },
@@ -115,9 +134,10 @@ class QuickCategoriseActivity : AppCompatActivity() {
         val titleView = TextView(this).apply {
             text = titleText
             setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f)
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
         }
         header.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
@@ -125,19 +145,24 @@ class QuickCategoriseActivity : AppCompatActivity() {
             text = "✕"
             setTextColor(textMuted)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            setPadding(dp(10), dp(4), dp(4), dp(4))
+            minWidth = dp(40)
+            minHeight = dp(40)
+            gravity = Gravity.CENTER
             setOnClickListener { finish() }
         }
-        header.addView(closeBtn)
+        header.addView(closeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         card.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        // "Always for [Payee]" toggle (default ON when we have counterparty metadata)
+        // Full-width horizontal "Always for [Payee]" toggle (default ON when counterparty metadata exists)
         val alwaysCheck: CheckBox? = if (payeeName != null && counterpartyRaw != null) {
             CheckBox(this).apply {
                 text = "Always for $payeeName"
                 isChecked = true
                 setTextColor(textMuted)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(6), dp(6), dp(6), dp(6))
             }.also { cb ->
                 card.addView(
                     cb,
@@ -150,72 +175,94 @@ class QuickCategoriseActivity : AppCompatActivity() {
             null
         }
 
-        // Scrollable 2-column grid of category chips
-        val grid = GridLayout(this).apply {
-            columnCount = 2
-            useDefaultMargins = false
+        // Scrollable 2-column chip rows using MATCH_PARENT horizontal LinearLayouts (weight=1f per column)
+        val rowsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
-        for (cat in categories) {
-            val selected = cat.slug == currentSlug
-            val chip = TextView(this).apply {
-                text = if (selected && isSuggested) "${cat.name} ★" else cat.name
-                setTextColor(if (selected) accentText else textPrimary)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                gravity = Gravity.CENTER_VERTICAL
-                maxLines = 1
-                setPadding(dp(12), dp(11), dp(12), dp(11))
-                background = GradientDrawable().apply {
-                    setColor(if (selected) accentBg else chipBg)
-                    setStroke(dp(1), if (selected) accentStroke else chipStroke)
-                    cornerRadius = dp(12).toFloat()
+        val rows = QuickSheetLayout.chunkRows(categories)
+        for (pair in rows) {
+            val rowLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            for (i in 0 until QuickSheetLayout.COLUMNS) {
+                val cat = pair.getOrNull(i)
+                val cellParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = if (i == 0) 0 else dp(5)
+                    marginEnd = if (i == QuickSheetLayout.COLUMNS - 1) 0 else dp(5)
+                    topMargin = dp(4)
+                    bottomMargin = dp(4)
                 }
-                setOnClickListener {
-                    val scope = if (alwaysCheck?.isChecked == true) "merchant" else "txn"
-                    if (notifId > 0) NotificationManagerCompat.from(this@QuickCategoriseActivity).cancel(notifId)
-                    if (scope == "merchant") {
-                        queue.upsertMerchantCategory(counterpartyRaw, payeeName, cat.slug, cat.name)
+                if (cat == null) {
+                    rowLayout.addView(View(this), cellParams)
+                    continue
+                }
+                val selected = cat.slug == currentSlug
+                val chip = TextView(this).apply {
+                    text = if (selected && isSuggested) "${cat.name} ★" else cat.name
+                    setTextColor(if (selected) accentText else textPrimary)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    minHeight = dp(46)
+                    setPadding(dp(14), dp(11), dp(14), dp(11))
+                    background = GradientDrawable().apply {
+                        setColor(if (selected) accentBg else chipBg)
+                        setStroke(dp(1), if (selected) accentStroke else chipStroke)
+                        cornerRadius = dp(12).toFloat()
                     }
-                    val attached = queue.recordQuickAction(
-                        clientEventHash = eventHash,
-                        action = ACTION_SET_CATEGORY,
-                        category = cat.slug,
-                        scope = scope,
-                    )
-                    queue.log("quick_action", "cat:${cat.slug}/$scope (${if (attached) "attached" else "queued"})")
-                    Work.upload(this@QuickCategoriseActivity, "quick_action")
-                    Toast.makeText(this@QuickCategoriseActivity, "Categorised as ${cat.name}", Toast.LENGTH_SHORT).show()
-                    finish()
+                    setOnClickListener {
+                        val scope = if (alwaysCheck?.isChecked == true) "merchant" else "txn"
+                        if (notifId > 0) NotificationManagerCompat.from(this@QuickCategoriseActivity).cancel(notifId)
+                        if (scope == "merchant") {
+                            queue.upsertMerchantCategory(counterpartyRaw, payeeName, cat.slug, cat.name)
+                        }
+                        val attached = queue.recordQuickAction(
+                            clientEventHash = eventHash,
+                            action = ACTION_SET_CATEGORY,
+                            category = cat.slug,
+                            scope = scope,
+                        )
+                        queue.log("quick_action", "cat:${cat.slug}/$scope (${if (attached) "attached" else "queued"})")
+                        Work.upload(this@QuickCategoriseActivity, "quick_action")
+                        Toast.makeText(this@QuickCategoriseActivity, "Categorised as ${cat.name}", Toast.LENGTH_SHORT).show()
+                        finish()
+                    }
                 }
+                rowLayout.addView(chip, cellParams)
             }
-            val params = GridLayout.LayoutParams().apply {
-                width = 0
-                height = ViewGroup.LayoutParams.WRAP_CONTENT
-                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                setMargins(dp(4), dp(4), dp(4), dp(4))
-            }
-            grid.addView(chip, params)
+            rowsContainer.addView(
+                rowLayout,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
         }
 
         val scroll = ScrollView(this).apply {
-            addView(grid, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            isFillViewport = true
+            addView(rowsContainer, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         val maxScrollHeight = (resources.displayMetrics.heightPixels * 0.48f).toInt()
         card.addView(
             scroll,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(12)
-                height = minOf(maxScrollHeight, dp(320))
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, minOf(maxScrollHeight, dp(340))).apply {
+                topMargin = dp(10)
             },
         )
 
-        // Subtle bottom "Ignore this payment" button
+        // Subtle full-width bottom "Ignore this payment" button
         val ignoreBtn = TextView(this).apply {
             text = "Ignore this payment"
             setTextColor(textMuted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             gravity = Gravity.CENTER
-            setPadding(dp(12), dp(12), dp(12), dp(6))
+            minHeight = dp(46)
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+            background = GradientDrawable().apply {
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(1), chipStroke)
+                cornerRadius = dp(12).toFloat()
+            }
             setOnClickListener {
                 if (notifId > 0) NotificationManagerCompat.from(this@QuickCategoriseActivity).cancel(notifId)
                 val attached = queue.recordQuickAction(eventHash, NotificationActionReceiver.IGNORE)
@@ -228,15 +275,27 @@ class QuickCategoriseActivity : AppCompatActivity() {
         card.addView(
             ignoreBtn,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(8)
+                topMargin = dp(10)
             },
         )
 
-        backdrop.addView(
-            card,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM),
-        )
-        setContentView(backdrop)
+        setContentView(card)
+
+        // Configure Dialog window AFTER setContentView() so AppCompat never resets width to WRAP_CONTENT.
+        window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(QuickSheetLayout.WINDOW_WIDTH, QuickSheetLayout.WINDOW_HEIGHT)
+            setGravity(QuickSheetLayout.WINDOW_GRAVITY)
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(QuickSheetLayout.DIM_AMOUNT)
+            attributes = attributes.apply {
+                width = QuickSheetLayout.WINDOW_WIDTH
+                height = QuickSheetLayout.WINDOW_HEIGHT
+                gravity = QuickSheetLayout.WINDOW_GRAVITY
+                horizontalMargin = 0f
+            }
+            decorView.setPadding(0, 0, 0, 0)
+        }
     }
 
     private fun dp(value: Int): Int =

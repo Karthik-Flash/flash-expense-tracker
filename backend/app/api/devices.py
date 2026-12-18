@@ -355,6 +355,16 @@ def ingest_actions(
 ):
     """Apply a one-tap notification action by client_event_hash using the device token."""
     owner = device.owner_id
+    # Verify the event exists BEFORE ops.write() so a transient out-of-order 404 never poisons
+    # client_ops under this Idempotency-Key (D-177).
+    existing_ev = session.scalar(
+        select(IngestEvent).where(
+            IngestEvent.owner_id == owner,
+            IngestEvent.client_event_hash == body.client_event_hash,
+        )
+    )
+    if existing_ev is None or existing_ev.transaction_id is None:
+        raise HTTPException(404, "no such event")
 
     def action() -> dict:
         ev = session.scalar(

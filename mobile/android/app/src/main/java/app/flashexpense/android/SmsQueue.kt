@@ -502,13 +502,49 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
             out
         }
 
-    /** Mark uploaded events permanently so historical rescans never re-upload them. */
-    fun markUploaded(rows: List<QueuedEvent>) {
+    /**
+     * Mark uploaded events permanently so historical rescans never re-upload them.
+     *
+     * Race guard (D-177): if the user tapped a notification quick action ("Paid back",
+     * "Transfer", "Categorise", "Ignore") while this batch's HTTP POST was in flight, the action
+     * was written to `ready_events` AFTER `nextBatch()` read the row with `quick_action = null`.
+     * Promote any unsent quick action atomically into `pending_actions` before deleting the row
+     * so `Sync.drainActions()` immediately sends it in the same sync cycle!
+     */
+    fun markUploaded(rows: List<QueuedEvent>, nowMs: Long = System.currentTimeMillis()) {
         if (rows.isEmpty()) return
         val db = writableDatabase
         db.beginTransaction()
         try {
             for (r in rows) {
+                var curAction: String? = null
+                var curCategory: String? = null
+                var curScope: String? = null
+                db.rawQuery(
+                    "SELECT quick_action, quick_category, quick_scope FROM ready_events WHERE client_event_hash = ? LIMIT 1",
+                    arrayOf(r.clientEventHash),
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        curAction = c.getString(0)
+                        curCategory = c.getString(1)
+                        curScope = c.getString(2)
+                    }
+                }
+                if (Wire.shouldPromoteQuickAction(r, curAction, curCategory, curScope)) {
+                    db.insertWithOnConflict(
+                        "pending_actions",
+                        null,
+                        ContentValues().apply {
+                            put("op_id", UUID.randomUUID().toString())
+                            put("client_event_hash", r.clientEventHash)
+                            put("action", curAction)
+                            put("category", curCategory)
+                            put("scope", curScope)
+                            put("created_ms", nowMs)
+                        },
+                        SQLiteDatabase.CONFLICT_REPLACE,
+                    )
+                }
                 db.delete("ready_events", "client_event_hash = ?", arrayOf(r.clientEventHash))
                 db.insertWithOnConflict(
                     "uploaded_events",
@@ -525,6 +561,12 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
             db.endTransaction()
         }
     }
+
+    fun hasReadyEvent(clientEventHash: String): Boolean =
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM ready_events WHERE client_event_hash = ? LIMIT 1",
+            arrayOf(clientEventHash),
+        ).use { it.moveToFirst() }
 
     /**
      * Record a one-tap notification action (Milestone 3) without waking the WebView:

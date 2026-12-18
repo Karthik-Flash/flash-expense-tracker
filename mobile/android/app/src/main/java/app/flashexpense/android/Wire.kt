@@ -326,6 +326,15 @@ object Wire {
         CachedCategory("other", "Other"),
     )
 
+    /** Pure rule: was a newer quick action written to ready_events while an upload batch was in flight? */
+    fun shouldPromoteQuickAction(
+        sent: QueuedEvent,
+        currentAction: String?,
+        currentCategory: String?,
+        currentScope: String?,
+    ): Boolean = currentAction != null &&
+        (currentAction != sent.quickAction || currentCategory != sent.quickCategory || currentScope != sent.quickScope)
+
     /** Guard before on-device parsing (mirrors server size caps). */
     fun sendable(sender: String, body: String): Boolean =
         sender.isNotEmpty() && sender.length <= MAX_SENDER && body.isNotEmpty() &&

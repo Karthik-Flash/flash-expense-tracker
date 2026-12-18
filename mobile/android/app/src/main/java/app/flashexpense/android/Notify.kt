@@ -64,10 +64,10 @@ object Notify {
         }
     }
 
-    /** Deterministic positive notification id derived from client_event_hash. */
+    /** Deterministic positive notification id derived from client_event_hash (stride 4 for action slots). */
     fun instantNotificationId(clientEventHash: String): Int {
-        val h = abs(clientEventHash.hashCode() and 0x3FFFFFFF)
-        return 100_000_000 + (h % 800_000_000) * 2
+        val h = abs(clientEventHash.hashCode() and 0x1FFFFFFF)
+        return 100_000_000 + (h % 400_000_000) * 4
     }
 
     /**
