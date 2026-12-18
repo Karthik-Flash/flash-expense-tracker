@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 import type { Attachment } from '../api/types.ts'
+import { pushBack } from '../back.ts'
 import { getBillPreview, openBillInGallery } from '../native/ocr.ts'
 
-/** Fast offline thumbnail backed by Android local Gallery/thumbnail cache (D-183). */
+/** Fast offline thumbnail backed by Android local persistent preview/thumbnail cache (D-183, D-186). */
 export function BillThumb({
   localRefKey,
   mimeType,
@@ -48,7 +50,17 @@ export function BillThumb({
   )
 }
 
-/** Full-screen zoomable inline bill viewer (supports 100% offline local Gallery refs & legacy URLs). */
+function touchDistance(t1: React.Touch, t2: React.Touch): number {
+  const dx = t1.clientX - t2.clientX
+  const dy = t1.clientY - t2.clientY
+  return Math.hypot(dx, dy)
+}
+
+/**
+ * Full-screen solid-opaque zoomable inline bill viewer rendered via Portal to `document.body`
+ * so it escapes Sheet transform containing blocks and never bleeds through underlying headers
+ * (Phase 4.3, D-186). Supports pinch-to-zoom and tap-to-zoom; shows at most one error state.
+ */
 export function BillLightbox({
   title,
   localRefKey,
@@ -65,8 +77,26 @@ export function BillLightbox({
   const [url, setUrl] = useState<string | null>(fallbackUrl ?? null)
   const [mime, setMime] = useState<string | null>(mimeType ?? null)
   const [loading, setLoading] = useState<boolean>(Boolean(localRefKey && !fallbackUrl))
-  const [notice, setNotice] = useState('')
-  const [zoomed, setZoomed] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
+  const [scale, setScale] = useState(1)
+  const pinchRef = useRef<{ startDist: number; startScale: number } | null>(null)
+  const closeRef = useRef(onClose)
+
+  useEffect(() => {
+    closeRef.current = onClose
+  })
+
+  useEffect(() => {
+    const forget = pushBack(() => closeRef.current())
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeRef.current()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      forget()
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [])
 
   useEffect(() => {
     if (!localRefKey) return
@@ -76,7 +106,9 @@ export function BillLightbox({
       setLoading(false)
       if (res.mime_type) setMime(res.mime_type)
       if (res.found && res.data_url) setUrl(res.data_url)
-      else if (res.missing) setNotice('This photo was removed or moved from your phone’s Gallery.')
+      else if (res.missing || !res.data_url) {
+        setErrorMsg('Bill preview is unavailable on this device. Try Open in Gallery ↗ if saved locally.')
+      }
     })
     return () => {
       alive = false
@@ -86,33 +118,56 @@ export function BillLightbox({
   const handleOpenGallery = async () => {
     if (!localRefKey) return
     const res = await openBillInGallery(localRefKey)
-    if (!res.opened && res.message) setNotice(res.message)
+    if (!res.opened && res.message) setErrorMsg(res.message)
   }
 
-  return (
+  const toggleZoom = () => setScale((s) => (s > 1.2 ? 1 : 2))
+
+  const onTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length === 2) {
+      pinchRef.current = {
+        startDist: Math.max(10, touchDistance(e.touches[0], e.touches[1])),
+        startScale: scale,
+      }
+    }
+  }
+
+  const onTouchMove = (e: React.TouchEvent) => {
+    if (e.touches.length === 2 && pinchRef.current) {
+      const dist = touchDistance(e.touches[0], e.touches[1])
+      const next = Math.max(1, Math.min(3.5, pinchRef.current.startScale * (dist / pinchRef.current.startDist)))
+      setScale(next)
+    }
+  }
+
+  const onTouchEnd = () => {
+    pinchRef.current = null
+  }
+
+  const overlay = (
     <div
-      className="flash-fade-in fixed inset-0 z-50 flex flex-col bg-black/92 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]"
+      className="flash-fade-in fixed inset-0 z-[60] flex flex-col bg-zinc-950 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]"
       role="dialog"
       aria-modal="true"
       aria-label={title}
     >
-      <div className="flex items-center justify-between gap-2 pb-3 text-white">
+      <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-3 text-white">
         <p className="min-w-0 flex-1 truncate text-sm font-semibold">{title}</p>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           {url && mime !== 'application/pdf' && (
             <button
               type="button"
-              onClick={() => setZoomed((z) => !z)}
-              className="min-h-10 rounded-lg bg-white/15 px-3 text-xs font-medium text-white"
+              onClick={toggleZoom}
+              className="min-h-10 rounded-lg bg-white/12 px-3 text-xs font-medium text-white active:bg-white/20"
             >
-              {zoomed ? 'Fit' : 'Zoom 2×'}
+              {scale > 1.2 ? 'Reset' : 'Zoom'}
             </button>
           )}
           {localRefKey && (
             <button
               type="button"
               onClick={() => void handleOpenGallery()}
-              className="min-h-10 rounded-lg bg-accent px-3 text-xs font-semibold text-on-accent"
+              className="min-h-10 rounded-lg bg-accent px-3 text-xs font-semibold text-on-accent active:opacity-90"
             >
               Gallery ↗
             </button>
@@ -120,26 +175,32 @@ export function BillLightbox({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-10 rounded-lg bg-white/15 px-3 text-sm font-medium text-white"
+            className="min-h-10 rounded-lg bg-white/12 px-3 text-sm font-medium text-white active:bg-white/20"
           >
             Close
           </button>
         </div>
       </div>
 
-      {notice && (
-        <p role="status" className="mb-3 rounded-xl bg-white/12 px-3 py-2 text-xs text-white/90">
-          {notice}
+      {/* Inline banner only when image is already displayed and an action (e.g. Gallery ↗) reports a message */}
+      {errorMsg && url && (
+        <p role="status" className="mt-3 rounded-xl bg-white/10 px-3 py-2 text-xs text-white/90">
+          {errorMsg}
         </p>
       )}
 
-      <div className="flex flex-1 items-center justify-center overflow-auto">
+      <div
+        className="flex flex-1 items-center justify-center overflow-auto pt-3"
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchEnd={onTouchEnd}
+      >
         {loading ? (
-          <p className="text-sm text-white/80">Loading bill from phone…</p>
+          <p className="text-sm text-zinc-400">Loading bill from phone…</p>
         ) : mime === 'application/pdf' ? (
-          <div className="rounded-2xl bg-surface p-6 text-center text-sm text-ink">
+          <div className="rounded-2xl border border-white/10 bg-zinc-900 p-6 text-center text-sm text-white">
             <p className="font-semibold">PDF receipt on this phone</p>
-            <p className="mt-1 text-xs text-muted">Open with your PDF viewer or Files app.</p>
+            <p className="mt-1 text-xs text-zinc-400">Open with your PDF viewer or Files app.</p>
             {localRefKey ? (
               <button
                 type="button"
@@ -163,23 +224,44 @@ export function BillLightbox({
           <img
             src={url}
             alt={title}
-            onClick={() => setZoomed((z) => !z)}
-            className={`cursor-zoom-in rounded-xl transition-transform duration-200 ${
-              zoomed ? 'max-w-none w-[190%] cursor-zoom-out' : 'max-h-full max-w-full object-contain'
+            onClick={toggleZoom}
+            style={scale > 1.02 ? { width: `${Math.round(scale * 100)}%`, maxWidth: 'none', maxHeight: 'none' } : undefined}
+            className={`rounded-xl bg-white select-none ${
+              scale > 1.02 ? 'cursor-zoom-out' : 'max-h-full max-w-full cursor-zoom-in object-contain'
             }`}
           />
         ) : (
-          <p className="text-center text-sm text-white/75">
-            {notice || 'Bill preview is stored on the phone where it was scanned.'}
-          </p>
+          <div className="max-w-xs rounded-2xl border border-white/10 bg-zinc-900 px-5 py-6 text-center">
+            <p className="text-sm font-medium text-white">Could not load bill</p>
+            <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
+              {errorMsg || 'This photo is stored on the phone where it was scanned.'}
+            </p>
+            {localRefKey && (
+              <button
+                type="button"
+                onClick={() => void handleOpenGallery()}
+                className="mt-4 min-h-10 rounded-full bg-accent px-4 text-xs font-semibold text-on-accent"
+              >
+                Open in Gallery ↗
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>
   )
+
+  return typeof document !== 'undefined' ? createPortal(overlay, document.body) : overlay
 }
 
-/** Collapsible inline receipt card at the top of SplitView (Phase 4.2, D-184). */
-export function InlineSplitBillCard({ bill }: { bill: Attachment }) {
+/** Collapsible inline receipt card inside TxnSheet and SplitView (Phase 4.2 / 4.3, D-184, D-186). */
+export function InlineSplitBillCard({
+  bill,
+  isFood = false,
+}: {
+  bill: Attachment
+  isFood?: boolean
+}) {
   const [expanded, setExpanded] = useState(false)
   const [fullUrl, setFullUrl] = useState<string | null>(null)
   const [lightbox, setLightbox] = useState(false)
@@ -192,7 +274,7 @@ export function InlineSplitBillCard({ bill }: { bill: Attachment }) {
     void getBillPreview(refKey, 'full').then((res) => {
       if (!alive) return
       if (res.found && res.data_url) setFullUrl(res.data_url)
-      else if (res.missing) setMsg('Photo was moved or removed from Gallery.')
+      else setMsg('Preview unavailable. Tap Gallery ↗ to open.')
     })
     return () => {
       alive = false
@@ -200,6 +282,10 @@ export function InlineSplitBillCard({ bill }: { bill: Attachment }) {
   }, [expanded, refKey, bill.mime_type, fullUrl])
 
   if (!refKey) return null
+
+  const count = bill.line_items?.length ?? 0
+  const noun = isFood ? (count === 1 ? 'dish' : 'dishes') : count === 1 ? 'item' : 'items'
+  const subtext = count > 0 ? `${count} ${noun} · Tap to view` : 'Tap to view receipt'
 
   return (
     <div className="rounded-2xl border border-line bg-bg p-3">
@@ -212,10 +298,8 @@ export function InlineSplitBillCard({ bill }: { bill: Attachment }) {
         >
           <BillThumb localRefKey={refKey} mimeType={bill.mime_type} alt={bill.merchant_note || bill.label} className="size-10 rounded-lg" />
           <div className="min-w-0">
-            <p className="truncate text-xs font-semibold text-ink">{expanded ? 'Hide bill photo' : 'View bill'}</p>
-            <p className="truncate text-[0.6875rem] text-muted">
-              {bill.line_items?.length ? `${bill.line_items.length} scanned items · tap to inspect` : 'Tap to preview inline'}
-            </p>
+            <p className="text-xs font-semibold text-ink">{expanded ? 'Hide bill' : 'View bill'}</p>
+            <p className="truncate text-[0.6875rem] text-muted">{subtext}</p>
           </div>
         </button>
         <button
@@ -227,21 +311,22 @@ export function InlineSplitBillCard({ bill }: { bill: Attachment }) {
           }
           className="min-h-9 shrink-0 rounded-full border border-line bg-surface px-3 text-xs font-medium text-accent active:bg-press"
         >
-          Open in Gallery ↗
+          Gallery ↗
         </button>
       </div>
-      {msg && <p className="mt-2 text-xs text-muted">{msg}</p>}
-      {expanded && bill.mime_type !== 'application/pdf' && (
+      {expanded && bill.mime_type !== 'application/pdf' ? (
         <div className="mt-3 overflow-hidden rounded-xl border border-line bg-surface">
           {fullUrl ? (
             <button type="button" className="block w-full" onClick={() => setLightbox(true)} aria-label="Zoom bill photo">
-              <img src={fullUrl} alt={bill.merchant_note || bill.label} className="max-h-72 w-full object-contain bg-white" />
-              <span className="block py-1.5 text-center text-[0.6875rem] font-medium text-accent">Tap image to zoom full-screen</span>
+              <img src={fullUrl} alt={bill.merchant_note || bill.label} className="max-h-72 w-full bg-white object-contain" />
+              <span className="block py-1.5 text-center text-[0.6875rem] font-medium text-accent">Tap to zoom full-screen</span>
             </button>
           ) : (
             <p className="px-3 py-6 text-center text-xs text-muted">{msg || 'Loading bill preview…'}</p>
           )}
         </div>
+      ) : (
+        msg && <p className="mt-2 text-xs text-muted">{msg}</p>
       )}
       {lightbox && (
         <BillLightbox
