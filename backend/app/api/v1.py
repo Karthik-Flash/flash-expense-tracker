@@ -971,6 +971,22 @@ def separate_person(owner: Owner, session: Db, op: ops.OpDep, txn_id: Id):
 # --- Manual transactions & in-app own accounts (UpgradePhase 2) ---------------------------
 
 
+class AttachmentLineItem(Body):
+    name: str = Field(min_length=1, max_length=64)
+    qty: int = Field(default=1, ge=1, le=99)
+    amount_paise: int = Field(gt=0, le=10**14)
+
+
+class InlineAttachmentCreate(Body):
+    label: str | None = Field(default="Receipt", max_length=60)
+    merchant_note: str | None = Field(default=None, max_length=160)
+    return_until_date: date | None = None
+    warranty_until_date: date | None = None
+    local_ref_key: str | None = Field(default=None, max_length=80)
+    line_items: list[AttachmentLineItem] | None = Field(default=None, max_length=60)
+    mime_type: str | None = Field(default=None, max_length=40)
+
+
 class ManualTxnCreate(Body):
     direction: Literal["debit", "credit"]
     amount_paise: int = Field(gt=0, le=10**14)
@@ -979,6 +995,7 @@ class ManualTxnCreate(Body):
     category: str | None = Field(default=None, max_length=40)
     label_id: int | None = Field(default=None, ge=1, le=MAX_ID)
     channel: Literal["cash", "upi", "card", "bank_transfer", "other"] = "cash"
+    attachment: InlineAttachmentCreate | None = None
 
 
 class ManualTxnUpdate(Body):
@@ -1016,7 +1033,23 @@ def create_manual_transaction(owner: Owner, session: Db, op: ops.OpDep, body: Ma
             op_key=op.key,
             source="app",
         )
-        return {"id": made.id, "manual": True}
+        out: dict = {"id": made.id, "manual": True}
+        if body.attachment is not None:
+            out["attachment"] = attachments.create_attachment(
+                session,
+                owner,
+                made.id,
+                label=body.attachment.label,
+                merchant_note=body.attachment.merchant_note or body.counterparty,
+                return_until_date=body.attachment.return_until_date,
+                warranty_until_date=body.attachment.warranty_until_date,
+                local_ref_key=body.attachment.local_ref_key,
+                line_items=[i.model_dump() for i in body.attachment.line_items]
+                if body.attachment.line_items
+                else None,
+                mime_type=body.attachment.mime_type,
+            )
+        return out
 
     return ops.write(session, owner, op, action, body.model_dump(mode="json"), status=201)
 
@@ -1206,7 +1239,9 @@ class AttachmentCreate(Body):
     merchant_note: str | None = Field(default=None, max_length=160)
     return_until_date: date | None = None
     warranty_until_date: date | None = None
-    file_base64: str | None = None
+    local_ref_key: str | None = Field(default=None, max_length=80)
+    line_items: list[AttachmentLineItem] | None = Field(default=None, max_length=60)
+    file_base64: str | None = None  # accepted & ignored for older APKs (D-183)
     mime_type: str | None = Field(default=None, max_length=40)
 
 
@@ -1215,6 +1250,7 @@ class AttachmentPatch(Body):
     merchant_note: str | None = Field(default=None, max_length=160)
     return_until_date: date | None = None
     warranty_until_date: date | None = None
+    line_items: list[AttachmentLineItem] | None = Field(default=None, max_length=60)
 
 
 @router.get("/attachments")
@@ -1239,7 +1275,8 @@ def create_attachment(owner: Owner, session: Db, op: ops.OpDep, txn_id: Id, body
             merchant_note=body.merchant_note,
             return_until_date=body.return_until_date,
             warranty_until_date=body.warranty_until_date,
-            file_base64=body.file_base64,
+            local_ref_key=body.local_ref_key,
+            line_items=[i.model_dump() for i in body.line_items] if body.line_items else None,
             mime_type=body.mime_type,
         )
         return {"attachment": item}
@@ -1265,6 +1302,9 @@ def patch_attachment(
             merchant_note=body.merchant_note,
             return_until_date=body.return_until_date,
             warranty_until_date=body.warranty_until_date,
+            line_items=[i.model_dump() for i in body.line_items]
+            if body.line_items is not None
+            else None,
         )
         return {"attachment": item}
 
