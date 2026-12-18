@@ -3,6 +3,12 @@
 
 import { Capacitor, registerPlugin } from '@capacitor/core'
 
+export interface ReceiptLineItem {
+  name: string
+  qty: number
+  amount_paise: number
+}
+
 export interface ReceiptScanResult {
   cancelled?: boolean
   amount_paise: number | null
@@ -11,6 +17,10 @@ export interface ReceiptScanResult {
   date: string | null // YYYY-MM-DD
   return_days_hint: number | null
   warranty_months_hint: number | null
+  line_items?: ReceiptLineItem[]
+  local_ref_key?: string | null
+  saved_to_gallery?: boolean
+  display_name?: string | null
   image_base64: string | null
   mime_type: 'image/jpeg' | 'image/png' | 'image/webp' | 'application/pdf' | null
   size_bytes: number | null

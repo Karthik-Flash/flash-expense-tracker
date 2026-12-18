@@ -4,6 +4,10 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -11,7 +15,9 @@ import android.util.Base64
 import androidx.activity.result.ActivityResult
 import androidx.core.content.FileProvider
 import app.flashexpense.android.parser.OcrLine
+import app.flashexpense.android.parser.ParsedLineItem
 import app.flashexpense.android.parser.ReceiptParser
+import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
@@ -107,19 +113,21 @@ class ReceiptOcrPlugin : Plugin() {
 
     private fun processUri(call: PluginCall, uri: Uri, deleteAfter: File?) {
         try {
-            val bitmap = decodeScaledBitmap(uri, MAX_EDGE_PX)
-            if (bitmap == null) {
+            val ocrBitmap = decodeConditionedOcrBitmap(uri)
+            if (ocrBitmap == null) {
                 deleteAfter?.delete()
                 call.reject("Could not decode receipt image")
                 return
             }
             val compressed = ByteArrayOutputStream().use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                val thumb = scaleDownIfNeeded(ocrBitmap, MAX_EDGE_PX)
+                thumb.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                if (thumb !== ocrBitmap) thumb.recycle()
                 out.toByteArray()
             }
             val b64 = Base64.encodeToString(compressed, Base64.NO_WRAP)
             val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            val input = InputImage.fromBitmap(bitmap, 0)
+            val input = InputImage.fromBitmap(ocrBitmap, 0)
 
             recognizer.process(input)
                 .addOnSuccessListener { vision ->
@@ -150,7 +158,7 @@ class ReceiptOcrPlugin : Plugin() {
                             fallbackRows,
                         )
                     }.getOrNull()
-                    bitmap.recycle()
+                    ocrBitmap.recycle()
                     deleteAfter?.delete()
                     recognizer.close()
                     val res = JSObject().apply {
@@ -161,6 +169,7 @@ class ReceiptOcrPlugin : Plugin() {
                         put("date", parsed.dateIso)
                         put("return_days_hint", parsed.returnDaysHint)
                         put("warranty_months_hint", parsed.warrantyMonthsHint)
+                        put("line_items", lineItemsToJson(parsed.lineItems))
                         put("image_base64", b64)
                         put("mime_type", "image/jpeg")
                         put("size_bytes", compressed.size)
@@ -169,7 +178,7 @@ class ReceiptOcrPlugin : Plugin() {
                 }
                 .addOnFailureListener {
                     // Still return the compressed image even if ML Kit OCR fails so attaching never blocks!
-                    bitmap.recycle()
+                    ocrBitmap.recycle()
                     deleteAfter?.delete()
                     recognizer.close()
                     val res = JSObject().apply {
@@ -180,6 +189,7 @@ class ReceiptOcrPlugin : Plugin() {
                         put("date", null)
                         put("return_days_hint", null)
                         put("warranty_months_hint", null)
+                        put("line_items", JSArray())
                         put("image_base64", b64)
                         put("mime_type", "image/jpeg")
                         put("size_bytes", compressed.size)
@@ -192,29 +202,115 @@ class ReceiptOcrPlugin : Plugin() {
         }
     }
 
-    private fun decodeScaledBitmap(uri: Uri, maxEdge: Int): Bitmap? {
+    private fun lineItemsToJson(items: List<ParsedLineItem>): JSArray {
+        val arr = JSArray()
+        for (item in items) {
+            arr.put(
+                JSObject()
+                    .put("name", item.name)
+                    .put("qty", item.qty)
+                    .put("amount_paise", item.amountPaise),
+            )
+        }
+        return arr
+    }
+
+    /**
+     * Pre-OCR conditioning (Phase 4.2, D-182):
+     * 1. Normalize EXIF orientation.
+     * 2. Upscale low-res receipts so width >= 1400px (without exceeding 2400px on the long edge).
+     * 3. Add a 32px solid white margin so right-aligned totals near the edge are never clipped.
+     */
+    private fun decodeConditionedOcrBitmap(uri: Uri): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
-        while (max(bounds.outWidth / sample, bounds.outHeight / sample) > maxEdge * 2) {
+        while (max(bounds.outWidth / sample, bounds.outHeight / sample) > OCR_MAX_EDGE_PX * 2) {
             sample *= 2
         }
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         val decoded = context.contentResolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, opts)
         } ?: return null
-        val longest = max(decoded.width, decoded.height)
-        if (longest <= maxEdge) return decoded
-        val scale = maxEdge.toFloat() / longest.toFloat()
-        val w = max(1, (decoded.width * scale).roundToInt())
-        val h = max(1, (decoded.height * scale).roundToInt())
-        val scaled = Bitmap.createScaledBitmap(decoded, w, h, true)
-        if (scaled !== decoded) decoded.recycle()
+
+        val oriented = applyExifOrientation(uri, decoded)
+        val sized = resizeForOcr(oriented)
+        val padded = addWhiteMargin(sized, OCR_MARGIN_PX)
+        if (padded !== sized) sized.recycle()
+        return padded
+    }
+
+    private fun applyExifOrientation(uri: Uri, src: Bitmap): Bitmap {
+        val orientation = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                ExifInterface(input).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            }
+        }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+            else -> return src
+        }
+        val rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+        if (rotated !== src) src.recycle()
+        return rotated
+    }
+
+    private fun resizeForOcr(src: Bitmap): Bitmap {
+        var scale = 1f
+        if (src.width < OCR_MIN_WIDTH_PX) {
+            scale = OCR_MIN_WIDTH_PX.toFloat() / src.width.toFloat()
+        }
+        val longestAfter = max(src.width, src.height) * scale
+        if (longestAfter > OCR_MAX_EDGE_PX) {
+            scale = OCR_MAX_EDGE_PX.toFloat() / max(src.width, src.height).toFloat()
+        }
+        if (scale in 0.98f..1.02f) return src
+        val w = max(1, (src.width * scale).roundToInt())
+        val h = max(1, (src.height * scale).roundToInt())
+        val scaled = Bitmap.createScaledBitmap(src, w, h, true)
+        if (scaled !== src) src.recycle()
         return scaled
     }
 
+    private fun addWhiteMargin(src: Bitmap, pad: Int): Bitmap {
+        val out = Bitmap.createBitmap(src.width + pad * 2, src.height + pad * 2, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.WHITE)
+        canvas.drawBitmap(src, pad.toFloat(), pad.toFloat(), null)
+        return out
+    }
+
+    private fun scaleDownIfNeeded(src: Bitmap, maxEdge: Int): Bitmap {
+        val longest = max(src.width, src.height)
+        if (longest <= maxEdge) return src
+        val scale = maxEdge.toFloat() / longest.toFloat()
+        val w = max(1, (src.width * scale).roundToInt())
+        val h = max(1, (src.height * scale).roundToInt())
+        return Bitmap.createScaledBitmap(src, w, h, true)
+    }
+
     companion object {
+        private const val OCR_MIN_WIDTH_PX = 1400
+        private const val OCR_MAX_EDGE_PX = 2400
+        private const val OCR_MARGIN_PX = 32
         private const val MAX_EDGE_PX = 1600
         private const val JPEG_QUALITY = 80
     }
