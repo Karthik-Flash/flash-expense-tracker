@@ -1,8 +1,8 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { actions, enqueue } from '../data/outbox.ts'
 import { refresh, useSnapshot } from '../data/store.ts'
-import { addDaysIso, addMonthsIso } from '../lib/bills.ts'
+import { addDaysIso, addMonthsIso, RETURN_PRESETS, takeBillAddFocus, WARRANTY_PRESETS } from '../lib/bills.ts'
 import { today } from '../lib/dates.ts'
 import { parsePaise } from '../lib/money.ts'
 import { formatUpiAmount } from '../lib/splits.ts'
@@ -34,6 +34,8 @@ export function AddTxnSheet({ onClose }: { onClose: () => void }) {
   const cats = load.status === 'ready' ? load.data.categories.filter((c) => c.slug !== 'uncategorised') : []
   const labels = load.status === 'ready' ? load.data.labels : []
   const fileRef = useRef<HTMLInputElement>(null)
+  const scanCardRef = useRef<HTMLDivElement>(null)
+  const [billFocus] = useState<boolean>(() => takeBillAddFocus())
 
   const [direction, setDirection] = useState<'debit' | 'credit'>('debit')
   const [amount, setAmount] = useState('')
@@ -44,7 +46,7 @@ export function AddTxnSheet({ onClose }: { onClose: () => void }) {
   const [dateIst, setDateIst] = useState<string>(today())
   const [channel, setChannel] = useState<Channel>('cash')
 
-  // Optional scanned receipt & return/warranty dates (UpgradePhase 4)
+  // Optional scanned receipt & return/warranty dates (UpgradePhase 4 / 4.1)
   const [scanBusy, setScanBusy] = useState(false)
   const [scanNote, setScanNote] = useState('')
   const [receiptB64, setReceiptB64] = useState<string | null>(null)
@@ -52,7 +54,15 @@ export function AddTxnSheet({ onClose }: { onClose: () => void }) {
   const [receiptSize, setReceiptSize] = useState<number | null>(null)
   const [returnUntil, setReturnUntil] = useState('')
   const [warrantyUntil, setWarrantyUntil] = useState('')
+  const [billDatesOpen, setBillDatesOpen] = useState<boolean>(billFocus)
   const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    if (billFocus) {
+      scanCardRef.current?.scrollIntoView({ block: 'nearest' })
+      scanCardRef.current?.focus()
+    }
+  }, [billFocus])
 
   const paise = parsePaise(amount)
   const field = 'mt-1 min-h-11 w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink'
@@ -73,8 +83,14 @@ export function AddTxnSheet({ onClose }: { onClose: () => void }) {
       if (validCat && !categoryTouched) setCategory(validCat)
       const effectiveDate = res.date && res.date <= today() ? res.date : dateIst
       if (res.date && res.date <= today()) setDateIst(res.date)
-      if (res.return_days_hint) setReturnUntil(addDaysIso(effectiveDate, res.return_days_hint))
-      if (res.warranty_months_hint) setWarrantyUntil(addMonthsIso(effectiveDate, res.warranty_months_hint))
+      if (res.return_days_hint) {
+        setReturnUntil(addDaysIso(effectiveDate, res.return_days_hint))
+        setBillDatesOpen(true)
+      }
+      if (res.warranty_months_hint) {
+        setWarrantyUntil(addMonthsIso(effectiveDate, res.warranty_months_hint))
+        setBillDatesOpen(true)
+      }
       if (res.image_base64 && res.mime_type) {
         setReceiptB64(res.image_base64)
         setReceiptMime(res.mime_type)
@@ -162,7 +178,7 @@ export function AddTxnSheet({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <Sheet title="Add payment" tall onClose={onClose}>
+    <Sheet title="Add payment or bill" tall onClose={onClose}>
       <form className="space-y-3.5 px-4 py-4 text-sm" onSubmit={(e) => void submit(e)}>
         <div role="group" aria-label="Type" className="grid grid-cols-2 gap-1 rounded-lg border border-line bg-surface p-1">
           {(['debit', 'credit'] as const).map((d) => (
@@ -179,7 +195,11 @@ export function AddTxnSheet({ onClose }: { onClose: () => void }) {
         </div>
 
         {direction === 'debit' && (
-          <div className="rounded-xl border border-line bg-bg p-3">
+          <div
+            ref={scanCardRef}
+            tabIndex={-1}
+            className={`rounded-xl border p-3 outline-none ${billFocus ? 'border-accent/60 bg-accent/5' : 'border-line bg-bg'}`}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-xs font-semibold text-ink">Scan receipt (on-device)</p>
@@ -255,7 +275,7 @@ export function AddTxnSheet({ onClose }: { onClose: () => void }) {
           <input
             type="text"
             inputMode="decimal"
-            autoFocus
+            autoFocus={!billFocus}
             required
             placeholder="0"
             value={amount}
@@ -310,15 +330,54 @@ export function AddTxnSheet({ onClose }: { onClose: () => void }) {
         </div>
 
         {direction === 'debit' && (
-          <div className="grid grid-cols-2 gap-2">
-            <label className="block text-xs text-muted">
-              Return until (optional)
-              <input type="date" value={returnUntil} onChange={(e) => setReturnUntil(e.target.value)} className={field} />
-            </label>
-            <label className="block text-xs text-muted">
-              Warranty until (optional)
-              <input type="date" value={warrantyUntil} onChange={(e) => setWarrantyUntil(e.target.value)} className={field} />
-            </label>
+          <div className="rounded-xl border border-line bg-bg p-3">
+            <button
+              type="button"
+              aria-expanded={billDatesOpen}
+              onClick={() => setBillDatesOpen((v) => !v)}
+              className="flex w-full items-center justify-between text-left text-xs font-semibold text-ink"
+            >
+              <span>
+                Return window &amp; warranty{returnUntil || warrantyUntil ? ' · Set' : ' (optional)'}
+              </span>
+              <span className="text-muted">{billDatesOpen ? 'Hide' : 'Add'}</span>
+            </button>
+            {billDatesOpen && (
+              <div className="mt-3 space-y-2.5">
+                <div className="flex flex-wrap gap-1.5">
+                  {RETURN_PRESETS.map((p) => (
+                    <button
+                      key={p.days}
+                      type="button"
+                      onClick={() => setReturnUntil(addDaysIso(dateIst, p.days))}
+                      className="min-h-8 rounded-full border border-line bg-surface px-2.5 text-[0.6875rem] font-medium text-ink active:bg-press"
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                  {WARRANTY_PRESETS.map((p) => (
+                    <button
+                      key={p.months}
+                      type="button"
+                      onClick={() => setWarrantyUntil(addMonthsIso(dateIst, p.months))}
+                      className="min-h-8 rounded-full border border-line bg-surface px-2.5 text-[0.6875rem] font-medium text-ink active:bg-press"
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block text-xs text-muted">
+                    Return until
+                    <input type="date" value={returnUntil} onChange={(e) => setReturnUntil(e.target.value)} className={field} />
+                  </label>
+                  <label className="block text-xs text-muted">
+                    Warranty until
+                    <input type="date" value={warrantyUntil} onChange={(e) => setWarrantyUntil(e.target.value)} className={field} />
+                  </label>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

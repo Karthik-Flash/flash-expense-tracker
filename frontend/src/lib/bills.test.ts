@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import type { Attachment } from '../api/types.ts'
-import { addDaysIso, addMonthsIso, daysUntil, formatCountdown, isActiveWarranty, isExpiringSoon, todoExpiringBills } from './bills.ts'
+import { addDaysIso, addMonthsIso, daysUntil, formatCountdown, isActiveWarranty, isExpiringSoon, requestBillAddFocus, takeBillAddFocus, todoExpiringBills } from './bills.ts'
 
 function att(partial: Partial<Attachment> & { id: number }): Attachment {
   return {
@@ -59,4 +59,11 @@ test('isExpiringSoon, isActiveWarranty, and todoExpiringBills filter and sort so
       [2, 'warranty', 10],
     ],
   )
+})
+
+test('requestBillAddFocus is consumed once by takeBillAddFocus', () => {
+  assert.equal(takeBillAddFocus(), false)
+  requestBillAddFocus()
+  assert.equal(takeBillAddFocus(), true)
+  assert.equal(takeBillAddFocus(), false)
 })

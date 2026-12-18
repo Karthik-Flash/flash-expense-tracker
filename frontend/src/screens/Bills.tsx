@@ -3,7 +3,7 @@ import { useRef, useState } from 'react'
 import type { Attachment, Txn } from '../api/types.ts'
 import { actions, enqueue } from '../data/outbox.ts'
 import { useSnapshot } from '../data/store.ts'
-import { addDaysIso, addMonthsIso, daysUntil, formatCountdown, isActiveWarranty, isExpiringSoon, RETURN_PRESETS, WARRANTY_PRESETS } from '../lib/bills.ts'
+import { addDaysIso, addMonthsIso, daysUntil, formatCountdown, isActiveWarranty, isExpiringSoon, requestBillAddFocus, RETURN_PRESETS, WARRANTY_PRESETS } from '../lib/bills.ts'
 import { dayKey, dayLabel, today } from '../lib/dates.ts'
 import { rupees } from '../lib/money.ts'
 import { isNativeOcrAvailable, prepareWebAttachment, scanReceiptNative } from '../native/ocr.ts'
@@ -65,15 +65,34 @@ export function BillsSheet({ onClose }: { onClose: () => void }) {
   const [viewing, setViewing] = useState<{ url: string; mime: string | null; title: string } | null>(null)
   const [viewErr, setViewErr] = useState('')
   const [loadingId, setLoadingId] = useState<number | null>(null)
+  const [addMenuOpen, setAddMenuOpen] = useState(false)
+  const [pickingTxn, setPickingTxn] = useState(false)
+  const [txnQuery, setTxnQuery] = useState('')
+  const [attachingTxn, setAttachingTxn] = useState<Txn | null>(null)
 
   const todayIso = today()
   const snap = load.status === 'ready' ? load.data : null
   const all = snap?.attachments ?? []
   const txnById = new Map((snap?.transactions ?? []).map((t) => [t.id, t]))
+  const attachedTxnIds = new Set(all.map((a) => a.transaction_id))
+
+  const unattachedDebits = (snap?.transactions ?? [])
+    .filter((t) => t.direction === 'debit' && t.role !== 'ignored' && t.role !== 'duplicate' && !attachedTxnIds.has(t.id))
+    .sort((a, b) => (a.time_utc < b.time_utc ? 1 : a.time_utc > b.time_utc ? -1 : b.id - a.id))
+  const q = txnQuery.trim().toLowerCase()
+  const matchingDebits = (
+    q
+      ? unattachedDebits.filter((t) => {
+          const hay = `${nameOf(t)} ${t.identifier ?? ''} ${t.category_name ?? ''} ${rupees(t.amount_paise, true)}`.toLowerCase()
+          return hay.includes(q)
+        })
+      : unattachedDebits
+  ).slice(0, 40)
 
   const expiring = all.filter((a) => isExpiringSoon(a, todayIso))
   const activeWarranties = all.filter((a) => isActiveWarranty(a, todayIso))
   const shown = tab === 'expiring' ? expiring : tab === 'warranties' ? activeWarranties : all
+  const showBillsFab = !editing && !viewing && !addMenuOpen && !pickingTxn && !attachingTxn
 
   const startEdit = (att: Attachment) => {
     setEditing(att)
@@ -97,9 +116,76 @@ export function BillsSheet({ onClose }: { onClose: () => void }) {
     }
   }
 
+  if (attachingTxn) {
+    return (
+      <Sheet title={`Attach bill · ${nameOf(attachingTxn)}`} tall onClose={() => setAttachingTxn(null)}>
+        <AttachBillView
+          txn={attachingTxn}
+          existing={all.filter((a) => a.transaction_id === attachingTxn.id)}
+          onBack={() => setAttachingTxn(null)}
+        />
+      </Sheet>
+    )
+  }
+
+  if (pickingTxn) {
+    return (
+      <Sheet title="Attach to payment" tall onClose={() => { setPickingTxn(false); setTxnQuery('') }}>
+        <div className="space-y-3 px-4 py-4 text-sm">
+          <button
+            type="button"
+            onClick={() => { setPickingTxn(false); setTxnQuery('') }}
+            className="min-h-10 text-sm font-medium text-accent"
+          >
+            ← Back to Bills &amp; Warranties
+          </button>
+          <input
+            type="search"
+            autoFocus
+            value={txnQuery}
+            onChange={(e) => setTxnQuery(e.target.value)}
+            placeholder="Search payee, category, or amount…"
+            aria-label="Search recent payments"
+            className="min-h-11 w-full rounded-xl border border-line bg-bg px-3 text-sm text-ink"
+          />
+          {matchingDebits.length === 0 ? (
+            <Empty>
+              {q ? 'No matching payments without a bill.' : 'All recent payments already have bills attached.'}
+            </Empty>
+          ) : (
+            <ul className="space-y-2">
+              {matchingDebits.map((t) => (
+                <li key={t.id}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAttachingTxn(t)
+                      setPickingTxn(false)
+                      setTxnQuery('')
+                    }}
+                    className="flex min-h-14 w-full items-center justify-between gap-3 rounded-2xl border border-line bg-bg px-3.5 py-2.5 text-left active:bg-press"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-semibold text-ink">{nameOf(t)}</p>
+                      <p className="mt-0.5 truncate text-xs text-muted">
+                        {dayLabel(t.time_utc)}
+                        {t.category_name ? ` · ${t.category_name}` : ''}
+                      </p>
+                    </div>
+                    <span className="shrink-0 font-semibold tabular-nums text-ink">{rupees(t.amount_paise, true)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </Sheet>
+    )
+  }
+
   return (
     <Sheet title="Bills & Warranties" tall onClose={onClose}>
-      <div className="space-y-4 px-4 py-4 text-sm">
+      <div className="space-y-4 px-4 pt-4 pb-24 text-sm">
         <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-line bg-bg p-1.5" role="tablist" aria-label="Filter bills">
           {(
             [
@@ -270,6 +356,74 @@ export function BillsSheet({ onClose }: { onClose: () => void }) {
           </ul>
         )}
       </div>
+
+      {showBillsFab && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-[calc(1.25rem+env(safe-area-inset-bottom))] z-40 mx-auto flex max-w-[480px] justify-end px-4">
+          <button
+            type="button"
+            onClick={() => setAddMenuOpen(true)}
+            aria-label="Add bill or warranty"
+            className="pointer-events-auto flex size-14 items-center justify-center rounded-full bg-accent text-2xl leading-none font-medium text-on-accent shadow-lg active:scale-95"
+          >
+            +
+          </button>
+        </div>
+      )}
+
+      {addMenuOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-ink/50"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Add bill or warranty"
+          onClick={() => setAddMenuOpen(false)}
+        >
+          <div
+            className="w-full max-w-[480px] rounded-t-2xl border-t border-line bg-surface px-4 pt-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3">
+              <p className="text-base font-semibold text-ink">Add bill or warranty</p>
+              <button
+                type="button"
+                onClick={() => setAddMenuOpen(false)}
+                className="min-h-9 px-2 text-xs font-medium text-muted"
+              >
+                Close
+              </button>
+            </div>
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setAddMenuOpen(false)
+                  requestBillAddFocus()
+                  open({ sheet: 'add' })
+                }}
+                className="flex w-full flex-col items-start rounded-2xl border border-accent/40 bg-bg px-4 py-3.5 text-left active:bg-press"
+              >
+                <span className="text-sm font-semibold text-ink">Scan / add new bill &amp; expense</span>
+                <span className="mt-0.5 text-xs text-muted">
+                  Scan a receipt on-device or log a new expense with return &amp; warranty dates
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAddMenuOpen(false)
+                  setPickingTxn(true)
+                }}
+                className="flex w-full flex-col items-start rounded-2xl border border-line bg-bg px-4 py-3.5 text-left active:bg-press"
+              >
+                <span className="text-sm font-semibold text-ink">Attach to existing payment</span>
+                <span className="mt-0.5 text-xs text-muted">
+                  Pick a recent payment to attach a bill photo, return window, or warranty
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {viewing && (
         <ReceiptViewerModal
