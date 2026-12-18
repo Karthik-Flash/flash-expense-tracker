@@ -326,7 +326,7 @@ function Shell({
           <button
             type="button"
             onClick={() => open({ sheet: 'add' })}
-            aria-label="Add manual payment"
+            aria-label="Add payment or bill"
             className="pointer-events-auto flex size-14 items-center justify-center rounded-full bg-accent text-2xl leading-none font-medium text-on-accent shadow-lg active:scale-95"
           >
             +

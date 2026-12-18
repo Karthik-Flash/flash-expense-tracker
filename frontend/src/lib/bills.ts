@@ -122,3 +122,17 @@ export function todoExpiringBills(
   }
   return out.sort((a, b) => a.daysLeft - b.daysLeft || a.attachment.id - b.attachment.id)
 }
+
+let billAddFocusRequested = false
+
+/** Signal AddTxnSheet to open with Scan receipt & return/warranty expanded and focused. */
+export function requestBillAddFocus(): void {
+  billAddFocusRequested = true
+}
+
+/** Consume the one-shot bill-focus request when AddTxnSheet mounts. */
+export function takeBillAddFocus(): boolean {
+  const v = billAddFocusRequested
+  billAddFocusRequested = false
+  return v
+}

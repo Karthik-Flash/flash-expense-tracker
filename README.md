@@ -1,11 +1,10 @@
-# Flash Expense Tracker
+# Flash: Expense Tracker
 
-Flash turns the SMS alerts Indian banks send for every card payment, UPI transfer and ATM
-withdrawal into a clear monthly picture: how much you spent, how much friends paid you
-back, where it went, and what still needs your decision. It is built for students and
-people in their first job, who split bills constantly. There is no manual entry and no bank
-login: the Android app reads only bank SMS on the phone and uploads them; a Python engine
-on the server works out what each payment is.
+Flash turns Indian bank SMS alerts, UPI push notifications, manual entries, and scanned paper
+receipts into a clear monthly picture: how much you spent, how much friends owe or paid you
+back, where it went, which warranties or return windows are expiring, and what still needs your
+decision. Built for students and early-career earners in India who split bills constantly, with
+**zero bank logins** and **100% on-device parsing**.
 
 | Home | Transactions | To-do | Home, dark |
 | --- | --- | --- | --- |
@@ -15,27 +14,37 @@ Demo data only (made-up names and amounts).
 
 ## Key features
 
-- **Reads bank SMS on the phone**, at once and in the background, and uploads only bank
-  messages; a notification for each new payment.
-- **Works out every payment**: spending, refunds, friends paying you back, income,
-  transfers between your own accounts, duplicate messages. HDFC and SBI have their own
-  parsers; other banks are read carefully by a generic one.
-- **Categories on their own** from Indian brands, chains and keywords; your answers and
-  rules ("All payments to <name>") always win.
-- **Insights**: monthly bars, categories over time, top places and people, Excel or CSV
-  export.
-- **Offline first**: the app opens from its copy on the phone; every answer is saved on the
-  phone and sent once.
-- **Several users** by invite; each sees only their own data.
+- **100% on-device Auto-Capture (SMS + UPI Notifications):** Reads bank SMS and UPI/bank push
+  notifications (GPay, PhonePe, Paytm, BHIM, SBI, HDFC, ICICI, Axis, Kotak, and 25+ Indian banks)
+  strictly on the phone. **Zero raw SMS or notification text ever leaves the device.**
+- **Instant offline alerts & zero-boot quick actions:** Fires local notifications in <20 ms with
+  one-tap **`Paid back` | `Transfer`** buttons on incoming credits and a translucent native
+  **`Categorise`** bottom sheet on debits — no need to open the app or wait for the server.
+- **Pan-India Zero-ML Auto-Categorisation (`categorise-2.0.0`):** Deterministic brand & regional
+  commerce engine (1,166 Indian brands, 776 weighted stems, Business QR vs Consumer VPA guards)
+  running identically in Python and Android Kotlin. Your overrides and rules always win.
+- **3-Tier Bulletproof Deduplication:** Time-unbounded canonical UTR matching, event-scoped
+  ref-less keys (preserving same-minute identical ₹50 payments), and asymmetric SMS ↔ notification
+  enrichment (keeping clean human names from UPI push alongside UTR/bank/account from SMS).
+- **Single-Player Bill Splitting:** Equal, Exact ₹, and Itemized splits with exact integer-paise
+  rebalancing, People owed ledger with 1-tap settle/undo, formatted WhatsApp breakdown & DM
+  cards, and a zero-backend `/pay` UPI deep-link redirect.
+- **Bills, Return-Window & Warranty Vault + On-Device ML Kit OCR:** Scan receipts privately on
+  Android (extracts total, merchant, category, date, return & warranty deadlines; raw OCR text
+  discarded immediately), attach compressed photos/PDFs to private storage, and receive offline
+  expiry notifications before return/warranty deadlines pass.
+- **Fast Manual Entry, Insights & Offline-First Sync:** Bottom-right `+` FAB, 4-tab swipeable
+  shell (`Home · Transactions · Insights · To-do`) with Left Pro Hub Drawer, IndexedDB snapshot +
+  idempotent outbox, Excel/CSV export, and multi-user invite isolation.
 
 ## Privacy promise
 
-- **Only your banks' SMS** leave the phone. Never one-time passwords, promotions or personal
-  messages.
-- **Stored**: those bank SMS, what Flash reads from them, your answers and your email, on
-  servers in Singapore. Nobody else can see your data; the admin sees counts only.
-- **No lending, no ads, no credit scoring.** Nothing is shared or sold.
-- **Delete everything** from the app at any time.
+- **Raw SMS, notification text, and receipt OCR text never leave your phone.** Only structured
+  transaction fields (amount, bank, masked last-4, UTR, merchant/payee, timestamp, category) are
+  synced to your private account.
+- **No bank logins, no lending, no ads, no credit scoring.** Nothing is shared or sold.
+- **Row-level isolation & full deletion:** Every user sees only their own data (enforced across
+  64 API routes + Postgres RLS); `Delete my account` wipes all rows and private receipt objects.
 
 Full text: [docs/privacy.md](docs/privacy.md).
 
@@ -43,27 +52,30 @@ Full text: [docs/privacy.md](docs/privacy.md).
 
 ```mermaid
 flowchart LR
-  Phone["Android app<br/>Kotlin SMS plugin + web app"] -- "bank SMS (device token)" --> API
-  Phone -- "snapshot, answers" --> API
-  Web["Website (Vercel)"] --> API
-  API["FastAPI on Render"] --> Engine["Engine: parse, merchant,<br/>reconcile, categorise"]
-  API --> DB[("Supabase Postgres + Auth")]
+  Phone["Android App (Capacitor + Kotlin)\nOn-device SMS/Notif Parser · CategoryEngine\nML Kit Receipt OCR · Instant Actions"] -- "structured events only (device token)" --> API
+  Phone -- "snapshot (ETag), idempotent writes (JWT)" --> API
+  Web["Website + static /pay\n(Vercel CDN)"] --> API
+  API["FastAPI on Render\n3-tier dedup · reconcile · categorise-2.0.0"] --> DB[("Supabase Postgres (RLS)\nAuth + Private Storage")]
+  Rules["shared/rules/*.json"] -. "sync_rules.py" .-> Phone
+  Rules -. "sync_rules.py" .-> API
   CI["GitHub Actions CI"] -- "green: deploy + migrate" --> API
   CI -. "push: build" .-> Web
 ```
 
-How it all works, file by file: [Flashexpensetracker_Explained.md](Flashexpensetracker_Explained.md).
+- Quick **"If you want to edit X, open this file"** map: **[docs/FILE_MAP.md](docs/FILE_MAP.md)**
+- Deep file-by-file technical walk-through: [Flashexpensetracker_Explained.md](Flashexpensetracker_Explained.md)
 
 ## Repository map
 
 | Folder | What it holds |
 | --- | --- |
-| `backend/` | FastAPI app, the engine, owner CLI, Alembic migrations, pytest |
-| `frontend/` | React + Vite + TypeScript app: the website and the Android app's screens |
-| `mobile/` | The Capacitor Android project and the Kotlin SMS plugin |
-| `scripts/` | Redaction, surveys, database backup and the weekly backup task |
+| `shared/rules/` | Single-source declarative JSON rules (bank senders, SMS templates, notification rules, `categorise_v2.json`) synced to backend & Android |
+| `backend/` | FastAPI app, pure Python engine, owner CLI, Alembic migrations (`0001`–`0023`), pytest |
+| `frontend/` | React + Vite + TypeScript + Tailwind app (web PWA, Android WebView UI, static `/pay` page) |
+| `mobile/` | Capacitor 8 Android project, Kotlin on-device parsers, `FlashNotificationListener`, `QuickCategoriseActivity`, ML Kit `ReceiptOcrPlugin` |
+| `scripts/` | Rule sync (`sync_rules.py`), redaction, DB backups, duplicate cleanup, and pytest |
 | `infra/` | Render service reference (`render.yaml`) and hosting guide |
-| `docs/` | Decisions, API, data model, engine, privacy, operations, UI spec, design notes |
+| `docs/` | `FILE_MAP.md`, `DECISIONS.md`, API, data model, engine, privacy, operations, UI spec |
 | `data/` | Ignored by git; only its README is tracked |
 
 ## Developer quick start (Windows, PowerShell)
@@ -86,7 +98,13 @@ $env:TEST_DATABASE_URL = 'postgresql+psycopg://flash:flash-ci@127.0.0.1:15432/fl
 .\.venv\Scripts\python.exe -m pytest -q                                    # Postgres 17
 ```
 
-Lint (from the repo root): `backend\.venv\Scripts\ruff.exe check . ; backend\.venv\Scripts\ruff.exe format --check .`
+Lint & rule sync (from the repo root):
+
+```powershell
+backend\.venv\Scripts\python.exe scripts\sync_rules.py --check
+backend\.venv\Scripts\ruff.exe check . ; backend\.venv\Scripts\ruff.exe format --check .
+backend\.venv\Scripts\python.exe -m pytest -q scripts
+```
 
 **Frontend** (from `frontend\`):
 
@@ -105,28 +123,29 @@ npm run android:apk                                     # prints the APK path an
 adb install -r ..\mobile\android\app\build\outputs\apk\debug\app-debug.apk
 ```
 
-Kotlin tests: from `mobile\android\`, `.\gradlew.bat testDebugUnitTest`.
+Kotlin JVM unit tests: from `mobile\android\`, `.\gradlew.bat testDebugUnitTest --console=plain`.
 
 ## Deployment
 
-- **Vercel** builds and serves `frontend/` on every push to `main`.
+- **Vercel** builds and serves `frontend/` (including static `/pay.html`) on every push to `main`.
 - **Render** (free web service, Singapore) waits for CI to pass, then runs
   `pip install -r requirements.txt && alembic upgrade head` and starts
-  `uvicorn app.main:app` (`infra/render.yaml`). A failed migration keeps the old version
-  serving.
-- **Supabase** holds Postgres and Auth (free plan); a daily cron-job.org call keeps it from
-  pausing.
-- **CI** (`.github/workflows/ci.yml`): ruff and pytest on SQLite, migrations and pytest on
-  Postgres 17, frontend lint, typecheck, tests and build.
+  `uvicorn app.main:app` (`infra/render.yaml`). A failed migration keeps the old version serving.
+- **Supabase** holds Postgres (RLS), Auth, and Private Storage (`receipts` bucket); a daily
+  cron-job.org call keeps it from pausing.
+- **CI** (`.github/workflows/ci.yml`): rule-sync parity, ruff and pytest on SQLite, migrations
+  and pytest on Postgres 17, frontend lint, typecheck, tests and build.
 
 Owner commands, deploy steps, backups and the phone test plan: [docs/operations.md](docs/operations.md).
 
 ## Status
 
-Phase 5 (the Android app, several users, insights) is done and deployed. Phase 6, the Play
-Store, is next. See [Flashexpensetracker_Explained.md](Flashexpensetracker_Explained.md),
-[docs/DECISIONS.md](docs/DECISIONS.md), [docs/privacy.md](docs/privacy.md) and
-[CHANGELOG.md](CHANGELOG.md). Rules for contributors and Claude Code: [CLAUDE.md](CLAUDE.md).
+Upgrades 1 through 4.1 (on-device SMS + UPI notification parsing, instant offline notifications &
+quick actions, Pan-India `categorise-2.0.0`, 4-tab swipe navigation + Left Pro Hub Drawer,
+single-player Bill Splitting + `/pay`, and Bills/Warranties Vault + on-device ML Kit OCR) are
+complete and verified on hardware. Play Store closed test & launch prep (Phase 6) is next.
+See [docs/FILE_MAP.md](docs/FILE_MAP.md), [Flashexpensetracker_Explained.md](Flashexpensetracker_Explained.md),
+[docs/DECISIONS.md](docs/DECISIONS.md), [docs/privacy.md](docs/privacy.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Licence
 

@@ -1,10 +1,11 @@
 # CLAUDE.md
 
-Flash Expense Tracker: an expense tracker that reads Indian bank SMS. Minimal UI,
-algorithm-heavy Python engine, an Android app. Monorepo. **New session: read
-[Flashexpensetracker_Explained.md](Flashexpensetracker_Explained.md) first** (how
-everything works, file by file), then [NOTES.md](NOTES.md) for status and open items and
-[docs/operations.md](docs/operations.md) for the commands.
+Flash: Expense Tracker — an offline-first Indian expense tracker with 100% on-device SMS &
+UPI notification parsing, ML Kit receipt OCR, single-player bill splitting, and a FastAPI +
+Supabase backend. Monorepo. **New session: check [docs/FILE_MAP.md](docs/FILE_MAP.md)** ("where
+to edit things"), [Flashexpensetracker_Explained.md](Flashexpensetracker_Explained.md) (deep
+walk-through), [NOTES.md](NOTES.md) (current status), and [docs/operations.md](docs/operations.md)
+(commands).
 
 ## Hard rules
 
@@ -35,11 +36,17 @@ everything works, file by file), then [NOTES.md](NOTES.md) for status and open i
   grouping and Indian English in the UI.
 - Store timestamps in **UTC**. Convert to **IST (Asia/Kolkata)** only for display
   and for day/month bucketing.
-- Ingestion is **idempotent**: every ingested item has a deterministic dedupe
-  key, enforced by a DB unique constraint. Nothing is deleted except by Delete my
-  account.
-- Store the **raw message** and the **parser version** with every parsed
-  transaction, so data can be re-parsed when a parser improves.
+- Ingestion is **idempotent**: every ingested item has a deterministic 3-tier dedupe
+  key (time-unbounded canonical `utr_norm`, event-scoped `client_event_hash`, and
+  asymmetric cross-source upgrade), enforced by DB unique constraints. Nothing is deleted
+  except by Delete my account (and manual txn/attachment/split deletes).
+- **Zero raw text off-device (D-160, D-165, D-180):** Phone SMS bodies, UPI notification
+  text, and ML Kit OCR text are parsed strictly on-device and discarded; only structured
+  events (`ingest_events`, `parser_version`) leave the phone. Legacy `raw_messages` is
+  retained only for offline XML/statement imports and backward compatibility.
+- **Single-source rules:** Declarative rules live in `shared/rules/` (`bank_senders.json`,
+  `templates_v1.json`, `notif_rules_v1.json`, `categorise_v2.json`); run
+  `scripts/sync_rules.py` so Python and Kotlin stay byte-identical.
 - **Owner data wins** and survives reparse; the engine never writes owner data.
   Precedence: an answer for one payment > an owner rule > the engine.
 - **A guess never lowers Net.** Removing money from Spent or counting a credit as Paid
@@ -74,12 +81,13 @@ everything works, file by file), then [NOTES.md](NOTES.md) for status and open i
 
 | Path        | What                                                         |
 | ----------- | ------------------------------------------------------------ |
-| `backend/`  | FastAPI app (`app/`: `api/`, `engine/`, `pipeline/`), Alembic, pytest. Render root. |
-| `frontend/` | Vite + React + TS + Tailwind app: the website and the Android app's screens. Vercel root. |
-| `mobile/`   | The Capacitor Android project and the Kotlin SMS plugin.     |
-| `scripts/`  | Standalone tools (redaction, surveys, backups).              |
+| `shared/`   | Single-source declarative JSON rules synced to backend and Android (`scripts/sync_rules.py`). |
+| `backend/`  | FastAPI app (`app/`: `api/`, `engine/`, `pipeline/`), Alembic (`0001`–`0023`), pytest. Render root. |
+| `frontend/` | Vite + React + TS + Tailwind app (4-tab shell, Left Drawer, static `/pay.html`). Vercel root. |
+| `mobile/`   | Capacitor Android project: Kotlin on-device parsers, NotificationListener, QuickCategorise, ML Kit OCR. |
+| `scripts/`  | Standalone tools (rule sync, redaction, surveys, backups, duplicate cleanup). |
 | `infra/`    | `render.yaml` and the hosting guide.                         |
-| `docs/`     | `DECISIONS.md` (decision log), API, data model, engine, privacy, operations, UI spec. |
+| `docs/`     | `FILE_MAP.md`, `DECISIONS.md` (decision log), API, data model, engine, privacy, operations, UI spec. |
 | `data/`     | Gitignored except README.                                    |
 
 ## Commands (Windows PowerShell; on macOS/Linux use `.venv/bin/`)
@@ -92,7 +100,8 @@ everything works, file by file), then [NOTES.md](NOTES.md) for status and open i
 $env:TEST_DATABASE_URL = 'postgresql+psycopg://flash:flash-ci@127.0.0.1:15432/flash_test'   # Postgres 17 in Docker
 .\.venv\Scripts\alembic.exe revision --autogenerate -m "msg"; .\.venv\Scripts\alembic.exe upgrade head
 
-# Lint (from repo root, covers backend/ and scripts/)
+# Lint & rule parity (from repo root, covers shared/, backend/ and scripts/)
+backend\.venv\Scripts\python.exe scripts\sync_rules.py --check
 backend\.venv\Scripts\ruff.exe check . ; backend\.venv\Scripts\ruff.exe format --check .
 backend\.venv\Scripts\python.exe -m pytest -q scripts
 

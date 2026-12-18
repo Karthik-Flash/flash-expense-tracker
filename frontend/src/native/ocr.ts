@@ -7,6 +7,7 @@ export interface ReceiptScanResult {
   cancelled?: boolean
   amount_paise: number | null
   merchant: string | null
+  suggested_category?: string | null
   date: string | null // YYYY-MM-DD
   return_days_hint: number | null
   warranty_months_hint: number | null
@@ -33,6 +34,7 @@ export async function scanReceiptNative(source: 'camera' | 'gallery'): Promise<R
       cancelled: true,
       amount_paise: null,
       merchant: null,
+      suggested_category: null,
       date: null,
       return_days_hint: null,
       warranty_months_hint: null,

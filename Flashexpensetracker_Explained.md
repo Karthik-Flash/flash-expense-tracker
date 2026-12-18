@@ -1,9 +1,11 @@
-# Flash Expense Tracker, explained
+# Flash: Expense Tracker, explained
 
 A technical walk-through for someone who has never seen the project: what it does, how the
 pieces fit, which file controls what, and why it was built this way. File paths are
 relative to the repository root; `D-nnn` numbers point to [docs/DECISIONS.md](docs/DECISIONS.md).
-State: end of Phase 5 (28 Nov 2026). Commands are in [docs/operations.md](docs/operations.md).
+State: **post-UpgradePhase 4.1 (18 Dec 2026, Alembic `0023`, `categorise-2.0.0`)**.
+Quick "where to edit" lookup: **[docs/FILE_MAP.md](docs/FILE_MAP.md)**. Commands are in
+[docs/operations.md](docs/operations.md).
 
 Contents: 1 The idea · 2 System overview · 3 Folder map · 4 Which file controls what · 5 The
 life of one payment · 6 How the database moves · 7 The owner's answers · 8 Auth and security ·
@@ -20,20 +22,24 @@ unreadable as a whole: hundreds a month, half of them about money moving between
 accounts or friends paying you back. Students and people in their first job, who split
 bills constantly, cannot tell from them how much they actually spent.
 
-**What Flash does.** It reads only the bank SMS, turns each into a transaction, works out
-what each one *is* (spending, a refund, a friend paying you back, income, a transfer between
-your own accounts, a duplicate message), puts spending into categories, and shows a monthly
-picture: **Spent**, **Paid back**, **Net** (Spent minus Paid back), **Invested**, and what
-still needs your decision. No manual entry, no bank login.
+**What Flash does.** It parses Indian bank SMS and UPI/bank push notifications **strictly on
+the phone**, supports fast offline manual entry and on-device ML Kit receipt scanning, works
+out what each transaction *is* (spending, refund, friend paying you back, income, self-transfer,
+card bill, duplicate), auto-categorises spending using a zero-ML Pan-India engine
+(`categorise-2.0.0`), splits bills with clickable WhatsApp + `/pay` UPI links, tracks return
+windows and warranties, and shows a clear monthly picture: **Spent**, **Paid back**, **Net**
+(Spent minus Paid back), **Invested**, and what still needs your decision. Zero bank logins.
 
-**For whom.** Students and first-job earners in India; the owner first, then a few invited
-testers (D-128).
+**For whom.** Students and first-job earners in India; ready for multi-user Play Store launch
+(D-128, D-160).
 
 **Principles.**
 
-- **Privacy first.** Only bank SMS leave the phone; OTPs, promotions and personal messages
-  never do (D-049, D-123). Nobody but you sees your data; the admin sees counts only
-  (D-147). Real data never enters git or AI tools (D-008, D-015, D-048).
+- **Zero raw text off-device (D-160, D-165, D-180).** Bank SMS bodies, UPI notification text,
+  and receipt OCR text are parsed locally on the phone and discarded immediately; only structured
+  transaction fields leave the device. OTPs, promotions, collect requests, and personal messages
+  never leave the phone. Nobody but you sees your data; RLS is enabled on every Postgres table;
+  the admin sees counts only (D-147). Real data never enters git or AI tools (D-008, D-015, D-048).
 - **No lending, no ads, no credit scoring** ([docs/privacy.md](docs/privacy.md)).
 - **Running cost ₹0**: free plans only (D-006), no paid services.
 - **Owner data wins.** What you answer is stored separately from what the engine works
@@ -47,116 +53,126 @@ testers (D-128).
 
 ```mermaid
 flowchart LR
-  subgraph Phone["Android phone"]
-    SMS["Bank SMS<br/>(inbox + SMS_RECEIVED)"] --> Plugin["Kotlin plugin<br/>FlashSmsPlugin, Sync, SmsQueue"]
-    Plugin -- "POST /api/v1/ingest/sms<br/>device token" --> API
-    WebApp["Web app in Capacitor WebView<br/>React, outbox, snapshot copy"] -- "GET /sync/snapshot (ETag)<br/>PUT/POST/DELETE + Idempotency-Key" --> API
+  subgraph Phone["Android phone (Capacitor 8 + Native Kotlin)"]
+    SMS["Bank SMS\n(inbox + SMS_RECEIVED)"] --> EngineLocal["On-device Engines\nParserEngine · NotificationParser\nCategoryEngine (categorise-2.0.0)"]
+    Push["UPI / Bank Push\nFlashNotificationListener"] --> EngineLocal
+    EngineLocal --> LocalQ["SQLite SmsQueue + Instant Alerts\nNotify.kt · QuickCategoriseActivity\nNotificationActionReceiver"]
+    Cam["Camera / Photo Picker"] --> OCR["On-device ML Kit OCR\nReceiptOcrPlugin + ReceiptParser\n(raw text discarded)"]
+    LocalQ -- "POST /ingest/transactions & /actions\n(structured fields only, device token)" --> API
+    OCR -- "prefill + compressed JPEG" --> WebApp
+    WebApp["Web app in Capacitor WebView\nReact, IndexedDB outbox, snapshot"] -- "GET /sync/snapshot (ETag)\nIdempotent writes (JWT)" --> API
   end
-  Browser["Browser (PWA)<br/>same React app"] -- HTTPS --> API
-  Vercel["Vercel CDN<br/>static frontend"] -. serves .-> Browser
+  Browser["Browser PWA + Static /pay\n(Vercel CDN)"] -- HTTPS --> API
+  Browser -. "upi://pay deep link" .-> UPI["GPay / PhonePe / Paytm"]
   subgraph Render["Render Free (Singapore)"]
-    API["FastAPI<br/>backend/app/api"] --> Engine["Engine (stdlib)<br/>parse → merchant → reconcile → categorise"]
+    API["FastAPI (GZip, 64 isolated routes)"] --> Engine["3-Tier Dedup + Engine\nreconcile · categorise-2.0.0"]
   end
-  API -- "SQLAlchemy, TLS" --> PG[("Supabase Postgres<br/>raw · derived · owner · system")]
+  API -- "SQLAlchemy, TLS, RLS" --> PG[("Supabase Postgres\ningest_events · derived · owner\nsplits · attachments")]
+  API -- "5-min signed URLs" --> Bucket[("Supabase Private Storage\nreceipts bucket")]
   API -- "JWKS (ES256)" --> Auth["Supabase Auth"]
-  Cron["cron-job.org<br/>daily 03:30 IST"] -- "rpc/ping" --> PG
+  Rules["shared/rules/*.json\n(scripts/sync_rules.py)"] -. bundled .-> EngineLocal
+  Rules -. bundled .-> Engine
+  Cron["cron-job.org\ndaily 03:30 IST"] -- "rpc/ping" --> PG
   GH["GitHub Actions CI"] -- "green → deploy" --> Render
-  GH -. push .-> Vercel
+  GH -. push .-> Browser
 ```
 
-- The **phone** has two halves: a native Kotlin plugin that reads bank SMS and uploads them
-  with an ingest-only device token, and the web app (the same React code as the website)
-  inside Capacitor's WebView, which talks to the API with the user's Supabase login.
-- The **API** (FastAPI on Render) checks every request's login or device token, stores
-  messages, runs the engine and serves one read model, the **snapshot** (D-088).
-- The **engine** (`backend/app/engine/`) is plain Python with no framework or database code
-  (D-043): parsers, merchant normalisation, reconcile (roles and links), categorise.
-- **Postgres** (Supabase) holds raw messages, the derived results, the owner's answers and
-  system tables; **Supabase Auth** holds logins.
-- **Vercel** serves the website; **cron-job.org** keeps the free database from pausing
-  (D-053); **GitHub Actions** gates Render's deploys (D-050).
+- The **phone** runs pure-Kotlin on-device engines (`ParserEngine`, `NotificationParser`,
+  `CategoryEngine`, `ReceiptParser` + ML Kit OCR) to parse SMS, UPI push alerts, and receipts
+  locally (<20 ms), post instant notifications with one-tap actions (`Paid back | Transfer`,
+  translucent `QuickCategoriseActivity`), and upload **only structured fields** via an
+  ingest-only device token (`POST /api/v1/ingest/transactions`, `/api/v1/ingest/actions`).
+- The **API** (FastAPI on Render with `GZipMiddleware`) enforces 64 user-isolated routes, runs
+  3-tier deduplication + reconciliation, manages bill splits & private receipt attachments, and
+  serves one ETag-cached read model: the **snapshot** (D-088).
+- The **shared rules** (`shared/rules/*.json`) are synced via `scripts/sync_rules.py` into both
+  Python (`backend/app/engine/shared/`) and Android (`mobile/android/app/src/main/assets/rules/`),
+  guaranteeing 100% parity between server and phone.
+- **Supabase** holds Postgres (RLS enabled on every table), Auth, and Private Storage (`receipts`
+  bucket for ≤5 MB bill images/PDFs).
+- **Vercel** serves the web PWA and the zero-backend static `/pay` UPI redirect page;
+  **cron-job.org** keeps Supabase from pausing (D-053); **GitHub Actions** gates Render deploys.
 
 ## 3. Folder-by-folder map
 
 | Folder | What lives there |
 | --- | --- |
+| `shared/rules/` | Single-source declarative JSON rules: `bank_senders.json` (25+ Indian banks), `templates_v1.json`, `notif_rules_v1.json` (12 UPI/bank apps), `categorise_v2.json` (1,166 brands, 776 weighted stems). Synced via `scripts/sync_rules.py`. |
 | `backend/` | The API, engine, CLI and their tests. Render's root (`infra/render.yaml`). |
-| `backend/app/api/` | HTTP routes: `v1.py` (summary, transactions, answers), `snapshot.py`, `devices.py` (phones and ingest), `users.py` (sign-up, invites, members, delete account), `analytics.py`, `export.py`, `auth.py`, `ops.py` (the write path), `health.py`, `supabase_admin.py`. |
-| `backend/app/engine/` | The pure engine: `parsers/` (`hdfc.py`, `sbi.py`, `generic.py`, `base.py`), `senders.py` (bank sender registry), `filters.py` (OTP and promo rules), `merchant.py` + `brands.json`, `reconcile.py`, `credits.py`, `categorise.py` + `category_words.py`, `suggest.py`, `statement_hdfc.py`, `statement_check.py`, `money.py`, `timeparse.py`. |
-| `backend/app/pipeline/` | Engine to database: `store.py` (ingest), `dedupe.py`, `reparse.py`, `recompute.py`, `owner_actions.py` (every owner write), `owner_load.py`, `version.py` (data version), `export.py`, `doctor.py`, `review.py`, `statement.py`, `survey.py`, `account.py` (Delete my account), `payback_audit.py`, `sample_export.py`. |
-| `backend/app/importers/` | `sms_backup.py`: SMS Backup & Restore XML, streamed. |
-| `backend/app/` (files) | `main.py` (app, CORS, gzip, body limit), `models.py` (every table), `db.py`, `config.py`, `cli.py` (owner commands), `requestlog.py`. |
-| `backend/alembic/versions/` | Migrations `0001` to `0019` (no `0011`). |
-| `backend/tests/` | pytest, FAKE data only; `fixtures/` (SMS, statements, payee name tables, owner file), `cross_origin_server.py` (the API for the browser harnesses). |
-| `frontend/` | The React + Vite + TypeScript + Tailwind app (website and the Android app's web part). Vercel's root. |
-| `frontend/src/` | `App.tsx` (shell, tabs, start-up), `view.ts` (URL routing), `state.tsx`, `ui.tsx`, `back.ts`, `opener.ts` + `provisional.ts` (notification taps), `auth.ts`, `boot.ts`, `pwa.ts`/`update.ts`. |
-| `frontend/src/api/` | `client.ts` (the `Api` interface), `http.ts` (the real adapter), `fake.ts` (demo data), `headers.ts` (the shared CORS header list), `types.ts`. |
-| `frontend/src/data/` | `store.ts` (snapshot, refresh, ETag), `local.ts` (IndexedDB copy), `outbox.ts` (owner writes). |
-| `frontend/src/screens/` | One file per screen: `Home`, `Transactions`, `Insights` (+ `Analytics`), `Todo`, `Labels`, `People`, `BankSms`, `Account`, `Speed`, `Sync`, `Login`; `derive.ts`/`common.ts` (pure helpers). |
-| `frontend/src/native/` | `sms.ts` (the bridge to the Kotlin plugin), `smsState.ts` (pure status logic). |
-| `frontend/scripts/` | `android.mjs` (APK build), `cross-origin-check.mjs`, `perf-check.mjs`, `screens.mjs` + `screens-page.mjs`. |
-| `mobile/android/` | The Capacitor Android project; Kotlin in `app/src/main/java/app/flashexpense/android/`, JVM tests in `app/src/test/`. |
-| `scripts/` | Standalone tools: `redact_sms.py` (default-deny redaction), `shape_survey.py`, `parse_coverage.py`, `backup_db.ps1`, `register_backup_task.ps1`, the commit hook test. |
-| `infra/` | `render.yaml` (reference copy of the Render service) and the hosting guide. |
-| `docs/` | Decisions, API, data model, engine, privacy, UI spec, operations, To-do logic, phase design notes, retro, bank templates. |
-| `data/` | Ignored by git except its README; the redacted sample when the owner makes one. |
-| `.github/workflows/ci.yml` | CI: backend (ruff, pytest on SQLite), backend on Postgres 17 (migrations, `alembic check`, pytest), frontend (lint, typecheck, tests, build). |
+| `backend/app/api/` | HTTP routes (64 routes, all in `test_isolation.py`): `v1.py` (summary, transactions, manual entry, splits, attachments, accounts, labels, people, rules), `snapshot.py`, `devices.py` (phones, structured `/ingest/transactions`, `/ingest/actions`), `users.py` (sign-up, invites, members, delete account), `analytics.py`, `export.py`, `storage.py` (private Supabase Storage), `auth.py`, `ops.py`, `health.py`, `supabase_admin.py`. |
+| `backend/app/engine/` | Pure stdlib engine: `parsers/` (`hdfc.py`, `sbi.py`, `generic.py`, `base.py`), `shared/` (synced JSON rules), `senders.py`, `filters.py`, `merchant.py`, `reconcile.py`, `credits.py`, `categorise.py` + `categorise_v2.py`, `suggest.py`, `statement_hdfc.py`, `money.py`, `timeparse.py`. |
+| `backend/app/pipeline/` | Engine to database: `store.py` (structured ingest + 3-tier dedup + cross-source name enrichment), `dedupe.py`, `reparse.py`, `recompute.py`, `owner_actions.py`, `splits.py` (bill splitting), `attachments.py` (bills & warranties), `version.py`, `export.py`, `doctor.py`, `account.py` (full account + Storage wipe). |
+| `backend/app/importers/` | `sms_backup.py`: legacy offline SMS Backup & Restore XML importer. |
+| `backend/app/` (files) | `main.py` (app, CORS, `GZipMiddleware`, 8 MB body limit), `models.py`, `db.py`, `config.py`, `cli.py`, `requestlog.py`. |
+| `backend/alembic/versions/` | Additive migrations `0001` to `0023` (no `0011`; `0020` `ingest_events`, `0021` `utr_norm` backfill, `0022` `splits`/`split_shares`, `0023` `attachments`). |
+| `backend/tests/` | pytest (FAKE data only); `fixtures/` (including shared `categorise_v2.json` parity corpus). |
+| `frontend/` | React + Vite + TypeScript + Tailwind app + static `public/pay.html` UPI redirect. Vercel's root. |
+| `frontend/src/` | `App.tsx` (4-tab shell, swipe navigation, `+` FAB), `view.ts`, `state.tsx`, `ui.tsx`, `back.ts`, `opener.ts`, `provisional.ts`, `auth.ts`, `boot.ts`, `pwa.ts`/`update.ts`. |
+| `frontend/src/api/` | `client.ts`, `http.ts`, `fake.ts`, `headers.ts`, `types.ts`. |
+| `frontend/src/data/` | `store.ts` (snapshot, ETag/304), `local.ts` (IndexedDB), `outbox.ts` (idempotent offline queue). |
+| `frontend/src/lib/` | Pure helpers (`money.ts`, `dates.ts`, `splits.ts`, `bills.ts`, `swipe.ts`, `palette.ts`, etc.) + `node --test` unit tests. |
+| `frontend/src/screens/` | `Home`, `Transactions`, `Insights` (+ `Analytics`), `Todo` (+ `Answers`), `Drawer` (Left Pro Hub), `AddTxn` (manual entry + OCR prefill), `Split`, `Bills` (Bills & Warranties + `+` FAB), `People`, `Labels`, `BankSms` (Auto-Capture & Health), `Account`, `Speed`, `Sync`, `Login`. |
+| `frontend/src/native/` | `sms.ts` (Auto-Capture / Kotlin bridge), `smsState.ts`, `ocr.ts` (ML Kit OCR + web compressor). |
+| `frontend/scripts/` | `android.mjs` (APK build), `cross-origin-check.mjs`, `perf-check.mjs`, `screens.mjs`. |
+| `mobile/android/` | Capacitor 8 Android project: Kotlin in `app/src/main/java/app/flashexpense/android/` (+ `parser/`), JVM tests in `app/src/test/`. |
+| `scripts/` | `sync_rules.py`, `cleanup_phase1_dupes.py`, `redact_sms.py`, `shape_survey.py`, `parse_coverage.py`, `backup_db.ps1`, `register_backup_task.ps1`, pytest suite. |
+| `infra/` | `render.yaml` and hosting guide. |
+| `docs/` | `FILE_MAP.md`, `DECISIONS.md` (`D-001`–`D-181`), API, data model, engine, privacy, UI spec, operations, To-do logic. |
+| `data/` | Ignored by git except its README. |
+| `.github/workflows/ci.yml` | CI: rule sync check, ruff, pytest (SQLite + Postgres 17 migrations/`alembic check`), frontend lint/typecheck/tests/build. |
 | `.githooks/commit-msg` | Rejects AI attribution lines (D-109). |
 
 ## 4. Which file controls what
+
+For a compact "If you want to edit X, open this file" cheat sheet, see **[docs/FILE_MAP.md](docs/FILE_MAP.md)**.
 
 ### Phone (Kotlin, `mobile/android/app/src/main/java/app/flashexpense/android/`)
 
 | Behaviour | File | Notes |
 | --- | --- | --- |
-| Hearing a new SMS | `SmsReceiver.kt` | Manifest receiver for `SMS_RECEIVED` (permission `BROADCAST_SMS`); bank senders only (`SenderRules.kt`); queues it and asks for an upload at once. |
-| Which senders are banks | `SenderRules.kt` | Reads the same sender list as the server (D-123). |
-| Inbox scan and cursor | `Inbox.kt`, `Store.kt` | Pages the SMS inbox by `(date, _id)` after the cursor, rescanning the last 10 minutes (`Wire.OVERLAP_MS`). |
-| Upload queue | `SmsQueue.kt` | SQLite tables `ready`, `awaiting` (live copies waiting for their inbox row), `seen`, `events` (last 100). |
-| Upload and retries | `Sync.kt` | `Sync.run`; `Work.upload` (expedited one-off work, exponential backoff from 30 s, replaces a waiting retry) and `Work.catchUp` (hourly periodic); connect 15 s, read 90 s. |
-| Request body, answers, limits | `Wire.kt` | JSON batch (≤ 500), what each status means (split, drop one, retry, stop), `normalBody`, the notification item JSON. |
-| Device token storage | `Store.kt` | Sealed with an AES-GCM key in the Android Keystore; never returned to the web app. |
-| Payment notifications | `Notify.kt` | Channel "payments", one per payment or grouped, "Change category" action, the payment's basics in the tap intent (D-142, D-153). |
-| Bridge to the web app | `FlashSmsPlugin.kt` | Status, permission, connect/disconnect, history scan, Sync now, diagnostics, share file, notification taps, the back button switch (D-154). |
-| The Activity | `MainActivity.kt` | Capacitor's `BridgeActivity`, registers the plugin. |
-| Sharing an export | `AndroidManifest.xml`, `res/xml/file_paths.xml` | A FileProvider exposing only `cache/exports/`. |
+| Bank SMS capture (live + inbox) | `SmsReceiver.kt`, `Inbox.kt` | Parses strictly on-device via `ParserEngine.kt` (`assets/rules/`); zero raw SMS queued or uploaded (D-160). |
+| UPI & bank push capture | `FlashNotificationListener.kt`, `parser/NotificationParser.kt` | Parses 12 UPI/bank apps strictly on-device; handles OEM disconnects via `requestRebind()` and ignores promos/OTPs/collect requests (D-165). |
+| On-device SMS & categorisation engines | `parser/ParserEngine.kt`, `parser/CategoryEngine.kt`, `SenderRules.kt` | Pure Kotlin (JVM-tested) reading bundled `shared/rules/*.json` with 100% parity to Python `categorise-2.0.0`. |
+| On-device ML Kit Receipt OCR & expiry | `ReceiptOcrPlugin.kt`, `parser/ReceiptParser.kt` | Spatial bounding-box row reconstruction, strict amount/merchant extraction, `CategoryEngine` category suggestion, and offline `ExpiryReminders` (D-180, D-181). |
+| Local queue, dedup & caches | `SmsQueue.kt`, `Store.kt` | SQLite (DB v9): structured upload queue, permanent `uploaded_events`, `recent_notifs`, merchant/category/reminder caches, durable quick-action outbox; Keystore-sealed device token in `Store.kt`. |
+| Background sync & expiry checks | `Sync.kt`, `Wire.kt` | `Work.upload` (expedited backoff) + `Work.catchUp` (hourly); posts structured events to `/ingest/transactions`, drains quick actions to `/ingest/actions`, and runs `Notify.postExpiryReminders()`. |
+| Instant notifications & quick actions | `Notify.kt`, `NotificationActionReceiver.kt`, `QuickCategoriseActivity.kt` | Fires <20 ms offline alerts; one-tap `Paid back` \| `Transfer` broadcast buttons on credits; full-width translucent native bottom sheet `Categorise` on debits (zero WebView boot). |
+| Bridge to web app & Activity | `FlashSmsPlugin.kt`, `MainActivity.kt` | Status, permissions, notification-listener access, cache sync, share file/text, Predictive Back switch, and `ReceiptOcrPlugin` registration. |
+| Sharing & Camera temp files | `AndroidManifest.xml`, `res/xml/file_paths.xml` | `FileProvider` exposing only `cache/exports/` and `cache/receipts/` (zero `READ_EXTERNAL_STORAGE`). |
 
 ### Frontend (`frontend/src/`)
 
 | Behaviour | File |
 | --- | --- |
+| Shell: 4-tab nav (`Home · Transactions · Insights · To-do`), swipe gestures, `+` FAB | `App.tsx`, `lib/swipe.ts`, `screens/Drawer.tsx` (Left Pro Hub Drawer) |
 | Routing: everything on screen is in the URL hash | `view.ts` (`parseHash`, `toHash`, `parentOf`), `state.tsx` (`navigate`, `useNav`) |
 | Snapshot, refresh every 60 s and on focus, ETag/304 | `data/store.ts` (`startData`, `refresh`, `pull`) |
 | The phone's copy of the snapshot | `data/local.ts` (IndexedDB database `flash`) |
 | Owner writes: saved first, sent with Idempotency-Key, never stuck | `data/outbox.ts` (`enqueue`, `drain`, `actions`) |
-| HTTP, 401 refresh once, errors | `api/http.ts`; the header list shared with CORS: `api/headers.ts` |
-| Login | `auth.ts` (Supabase JS client) |
-| Boot without the network | `boot.ts`, `App.tsx` |
-| Notification taps | `opener.ts`, `provisional.ts` |
-| Android back button | `back.ts` (rules), `App.tsx` (`useBackButton`), `ui.tsx` (`Sheet` registers) |
-| Bank SMS on the phone | `native/sms.ts`, `native/smsState.ts`, `screens/BankSms.tsx` |
-| Screens | `screens/*.tsx`; money and dates formatting: `lib/money.ts` (Indian grouping), `lib/dates.ts` (IST) |
+| Manual entry, OCR prefill, Bills & Warranties vault | `screens/AddTxn.tsx`, `screens/Bills.tsx`, `lib/bills.ts`, `native/ocr.ts` |
+| Bill Splitting, People owed ledger, WhatsApp & static `/pay` | `screens/Split.tsx`, `screens/People.tsx`, `lib/splits.ts`, `public/pay.html` |
+| HTTP, 401 refresh once, errors, shared CORS header list | `api/http.ts`, `api/headers.ts` |
+| Login, offline boot, notification taps, Predictive Back | `auth.ts`, `boot.ts`, `opener.ts`, `provisional.ts`, `back.ts`, `ui.tsx` |
+| Auto-Capture (SMS + Notification Listener + Capture Health) | `native/sms.ts`, `native/smsState.ts`, `screens/BankSms.tsx` |
+| Screens & Indian formatting | `screens/*.tsx`; `lib/money.ts` (Indian grouping), `lib/dates.ts` (IST) |
 | Update bar (website only) | `update.ts`, `pwa.ts` |
 
 ### Backend (`backend/app/`)
 
 | Behaviour | File |
 | --- | --- |
-| App, CORS (exact header list), gzip, 8 MB body limit | `main.py` |
+| App, CORS (exact header list), `GZipMiddleware`, 8 MB body limit | `main.py` |
 | Login token check (Supabase JWKS, ES256), roles | `api/auth.py` (`current_user`, `require_admin`) |
-| Phones: register, list, revoke; SMS ingest | `api/devices.py` |
+| Phones: register/revoke, structured `/ingest/transactions`, `/ingest/actions` | `api/devices.py` |
 | Every owner write: Idempotency-Key, lock, recompute mark, data version | `api/ops.py` (`write`) |
-| Answers, summary, transactions, labels, people, rules, per-credit answers | `api/v1.py` → `pipeline/owner_actions.py` |
+| Transactions, manual CRUD, splits, attachments, own accounts, labels, people, rules | `api/v1.py` → `pipeline/owner_actions.py`, `pipeline/splits.py`, `pipeline/attachments.py` |
+| Private Supabase Storage upload, 5-min signed URLs & cleanup | `api/storage.py` |
 | Snapshot and its cheap ETag | `api/snapshot.py` (`build`, `cheap_etag`) |
-| Analytics | `api/analytics.py` |
-| Export (CSV, Excel) | `api/export.py`, `pipeline/export.py` |
-| Sign-up, invites, members, Delete my account, rate limits | `api/users.py`, `pipeline/account.py`, `api/supabase_admin.py` |
-| Storing a message, dedupe, live/inbox join | `pipeline/store.py` (`ingest`, `twin`, `emoji_twin`), `pipeline/dedupe.py` |
-| Re-reading messages with a newer parser | `pipeline/reparse.py` |
-| Recomputing roles, links, categories | `pipeline/recompute.py` |
-| Data version (the ETag's source) | `pipeline/version.py` |
-| Owner commands | `cli.py` (`COMMANDS`) |
-| Request log (route template only) | `requestlog.py` |
+| Analytics & Export (CSV, Excel) | `api/analytics.py`, `api/export.py`, `pipeline/export.py` |
+| Sign-up, invites, members, Delete my account (DB + Storage), rate limits | `api/users.py`, `pipeline/account.py`, `api/supabase_admin.py` |
+| 3-tier deduplication, legacy safe lookup, cross-source name enrichment | `pipeline/store.py`, `pipeline/dedupe.py` |
+| Re-reading legacy messages & recomputing roles, links, categories | `pipeline/reparse.py`, `pipeline/recompute.py`, `engine/categorise_v2.py` |
+| Data version (the ETag's source), CLI & request log | `pipeline/version.py`, `cli.py`, `requestlog.py` |
 
 ### Engine stages (`backend/app/engine/`)
 
@@ -471,27 +487,26 @@ delta since the last version, or a paid plan. That choice is open (no decision y
 
 ## 13. Known limits, open items and Phase 6
 
-- Parsers: HDFC and SBI have their own; other banks use the careful generic parser;
-  foreign-currency messages are counted as "not counted yet"; INR only.
-- Not yet seen on a real phone: several Phase 5 features (the list is in
-  [NOTES.md](NOTES.md), "Open items"); iOS and screen readers not checked.
-- categorise-1.4.0's real effect is unmeasured until `category-diff` runs on the real data.
+- Parsers: 25+ Indian banks via declarative sender/template rules + generic fallback + 12 UPI
+  and bank notification apps; foreign-currency messages are counted as "not counted yet"; INR only.
+- Auto-categorisation: `categorise-2.0.0` (1,166 Indian brands, 776 weighted stems, Business QR
+  vs Consumer VPA guard) runs deterministically with 100% parity in Python and Kotlin.
 - The owner export does not carry Leave as is flags, display names or answered times.
-- Free-plan limits: database egress is the first to bind with many users (section 10).
+- Free-plan limits: database egress and Supabase Storage 1 GB (capped at 5 MB per receipt photo
+  and ~150–350 KB after on-device JPEG compression) comfortably cover ~200 launch users.
 - **Phase 6, the Play Store**: release signing and App Bundle, the SMS Permissions
-  Declaration, a closed test (12 testers, 14 days), the privacy policy from
-  [docs/privacy.md](docs/privacy.md), the store listing. Later: statements and Gmail,
-  budget cycles, roommate splits, subscriptions, a first-salary mode.
+  Declaration (or Notification-Listener-only Play flavour), a closed test (12 testers, 14 days),
+  the privacy policy from [docs/privacy.md](docs/privacy.md), and the store listing. Later:
+  bank statement PDF/CSV import, Gmail, budget cycles, multi-player splits, subscriptions.
 
 ## 14. Glossary
 
 | Term | Meaning |
 | --- | --- |
-| **Raw message** | One stored SMS (or statement line), exactly as received; never rewritten. |
-| **Parse result** | What a parser read from a raw message, with the parser's version. |
-| **Transaction** | One money movement; several messages can describe one transaction. |
-| **content_hash / dedupe_key** | The keys that make importing or uploading twice add nothing: per message and per transaction. |
-| **Live/inbox join** | The live broadcast copy and the inbox copy of one SMS stored once (D-139). |
+| **Ingest event (`ingest_events`)** | One structured SMS, notification, or manual capture record (zero raw SMS/notification text stored; D-160). |
+| **Raw message (`raw_messages`)** | Legacy offline XML/statement raw message table retained for historical imports only. |
+| **Transaction** | One money movement; cross-source events (e.g. GPay push + HDFC SMS) merge into one enriched transaction via 3-tier dedup. |
+| **utr_norm / dedupe_key** | Canonical UTR/RRN or event-scoped hash enforcing idempotency without dropping legitimate same-minute identical payments. |
 | **Role** | What a transaction is: spend, refund, payback, income, self_transfer, card bill, fd_move, investment, duplicate, ignored, uncertain. |
 | **Payback** | Money in from a person that pays back something you paid; counts only when you confirmed it. |
 | **To confirm** | A possible payback the engine suggests; shown, never subtracted. |
