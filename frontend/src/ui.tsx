@@ -299,14 +299,14 @@ export function Sheet({ title, onClose, tall = false, children }: { title: strin
   }, [])
   return (
     <div className="fixed inset-0 z-30 flex items-end justify-center">
-      <button type="button" aria-label="Close" className="absolute inset-0 bg-scrim" onClick={onClose} />
+      <button type="button" aria-label="Close" className="flash-fade-in absolute inset-0 bg-scrim" onClick={onClose} />
       <div
         ref={panel}
         role="dialog"
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className={`relative w-full max-w-[480px] overflow-y-auto rounded-t-2xl border border-line bg-surface pb-[max(1rem,env(safe-area-inset-bottom))] outline-none ${
+        className={`flash-sheet-in relative w-full max-w-[480px] overflow-y-auto rounded-t-2xl border border-line bg-surface pb-[max(1rem,env(safe-area-inset-bottom))] outline-none ${
           tall ? 'max-h-[94dvh] min-h-[78dvh]' : 'max-h-[85dvh]'
         }`}
       >

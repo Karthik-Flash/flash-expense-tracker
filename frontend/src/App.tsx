@@ -318,7 +318,7 @@ function Shell({
           <Button kind="primary" onClick={() => void expire('Sign in again to see new payments.')}>Sign in again</Button>
         </div>
       )}
-      <main>
+      <main key={`${view.tab}:${view.path.join('/')}`} className="flash-tab-in">
         <Screen view={view} />
       </main>
       {showFab && (
