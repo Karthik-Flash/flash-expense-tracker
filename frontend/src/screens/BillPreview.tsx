@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 
 import type { Attachment } from '../api/types.ts'
 import { pushBack } from '../back.ts'
+import { lockScroll } from '../lib/scrollLock.ts'
 import { getBillPreview, openBillInGallery } from '../native/ocr.ts'
 
 /** Fast offline thumbnail backed by Android local persistent preview/thumbnail cache (D-183, D-186). */
@@ -87,6 +88,7 @@ export function BillLightbox({
   })
 
   useEffect(() => {
+    const unlock = lockScroll()
     const forget = pushBack(() => closeRef.current())
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') closeRef.current()
@@ -95,6 +97,7 @@ export function BillLightbox({
     return () => {
       forget()
       window.removeEventListener('keydown', onKey)
+      unlock()
     }
   }, [])
 
@@ -190,7 +193,7 @@ export function BillLightbox({
       )}
 
       <div
-        className="flex flex-1 items-center justify-center overflow-auto pt-3"
+        className="flex flex-1 items-center justify-center overflow-auto overscroll-contain pt-3"
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
