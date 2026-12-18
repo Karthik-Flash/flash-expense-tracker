@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 
 import { rupees } from './lib/money.ts'
 import { monthLabel, shiftMonth } from './lib/dates.ts'
+import { isScrollLocked, lockScroll } from './lib/scrollLock.ts'
 import { catColor, categoryIcon } from './screens/common.ts'
 import { freshnessLine, refresh, useData, type Load } from './data/store.ts'
 import { canStart, pullDistance, pullState, type PullState } from './pull.ts'
@@ -67,7 +68,7 @@ export function PullToRefresh() {
     let moved = 0
     const down = (e: TouchEvent) => {
       const inside = e.target instanceof Element && Boolean(e.target.closest('[role="dialog"], input, select, textarea'))
-      start = e.touches.length === 1 && canStart(window.scrollY, inside) ? e.touches[0].clientY : null
+      start = e.touches.length === 1 && !isScrollLocked() && canStart(window.scrollY, inside) ? e.touches[0].clientY : null
       moved = 0
     }
     const move = (e: TouchEvent) => {
@@ -287,7 +288,8 @@ export function Sheet({ title, onClose, tall = false, children }: { title: strin
     close.current = onClose
   })
   useEffect(() => {
-    panel.current?.focus()
+    const unlock = lockScroll()
+    panel.current?.focus({ preventScroll: true })
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close.current()
     window.addEventListener('keydown', onKey)
     // 5G-B: Android's back button closes the topmost open sheet first (back.ts).
@@ -295,18 +297,19 @@ export function Sheet({ title, onClose, tall = false, children }: { title: strin
     return () => {
       window.removeEventListener('keydown', onKey)
       forget()
+      unlock()
     }
   }, [])
   return (
     <div className="fixed inset-0 z-30 flex items-end justify-center">
-      <button type="button" aria-label="Close" className="flash-fade-in absolute inset-0 bg-scrim" onClick={onClose} />
+      <button type="button" aria-label="Close" className="flash-fade-in absolute inset-0 touch-none bg-scrim" onClick={onClose} />
       <div
         ref={panel}
         role="dialog"
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className={`flash-sheet-in relative w-full max-w-[480px] overflow-y-auto rounded-t-2xl border border-line bg-surface pb-[max(1rem,env(safe-area-inset-bottom))] outline-none ${
+        className={`flash-sheet-in relative w-full max-w-[480px] overflow-y-auto overscroll-contain rounded-t-2xl border border-line bg-surface pb-[max(1rem,env(safe-area-inset-bottom))] outline-none ${
           tall ? 'max-h-[94dvh] min-h-[78dvh]' : 'max-h-[85dvh]'
         }`}
       >

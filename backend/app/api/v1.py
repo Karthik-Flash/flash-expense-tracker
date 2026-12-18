@@ -496,10 +496,11 @@ def categories(owner: Owner) -> list[dict]:
     return [{"slug": slug, "name": name} for slug, name in CATEGORIES.items()]
 
 
-@router.get("/labels", dependencies=Fresh)
-def labels(owner: Owner, session: Db) -> list[dict]:
-    """Every label with its totals across all dates (no breakdown: see /labels/{id})."""
-    rows = defaultdict(list)
+def label_details(
+    owner: uuid.UUID, session: Session, *, in_spent: bool | None = None
+) -> list[dict]:
+    """Every label with its totals and category breakdown in two queries (used by snapshot)."""
+    rows: dict[int, list] = defaultdict(list)
     query = (
         select(Transaction, TxnDerived, TxnLabel.label_id)
         .join(TxnDerived, TxnDerived.transaction_id == Transaction.id)
@@ -509,12 +510,17 @@ def labels(owner: Owner, session: Db) -> list[dict]:
     for t, d, label_id in session.execute(query):
         rows[label_id].append((t, d))
     found = session.scalars(select(Label).where(Label.owner_id == owner).order_by(Label.name))
-    in_spent = owner_actions.owner_settings(session, owner)["count_investments_in_spent"]
-    out = []
-    for x in found:
-        view = _label_totals(rows[x.id], in_spent)
+    if in_spent is None:
+        in_spent = owner_actions.owner_settings(session, owner)["count_investments_in_spent"]
+    return [{"id": x.id, "name": x.name, **_label_totals(rows[x.id], in_spent)} for x in found]
+
+
+@router.get("/labels", dependencies=Fresh)
+def labels(owner: Owner, session: Db) -> list[dict]:
+    """Every label with its totals across all dates (no breakdown: see /labels/{id})."""
+    out = label_details(owner, session)
+    for view in out:
         del view["categories"]
-        out.append({"id": x.id, "name": x.name, **view})
     return out
 
 

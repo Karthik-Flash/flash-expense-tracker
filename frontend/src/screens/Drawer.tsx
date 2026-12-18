@@ -6,6 +6,7 @@ import { useSnapshot } from '../data/store.ts'
 import { isExpiringSoon } from '../lib/bills.ts'
 import { today } from '../lib/dates.ts'
 import { rupees } from '../lib/money.ts'
+import { lockScroll } from '../lib/scrollLock.ts'
 import { formatOwnerDisplayName } from '../lib/splits.ts'
 import { isNativeApp } from '../native/sms.ts'
 import { navigate, useApp, useNav } from '../state.tsx'
@@ -49,6 +50,7 @@ export function Drawer({ onClose }: { onClose: () => void }) {
   const expiringBillsCount = mergedAttachments(snap?.attachments, ops).filter((a) => isExpiringSoon(a, today())).length
   const captureActive = Boolean(snap?.devices?.some((d) => !d.revoked_utc))
 
+  useEffect(() => lockScroll(), [])
   useEffect(() => pushBack(onClose), [onClose])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -141,7 +143,7 @@ export function Drawer({ onClose }: { onClose: () => void }) {
           <p className="mt-2 text-[0.6875rem] font-medium tracking-wide text-muted">Flash: Expense Tracker</p>
         </div>
 
-        <nav className="flex-1 overflow-y-auto pb-4" aria-label="App menu">
+        <nav className="flex-1 overflow-y-auto overscroll-contain pb-4" aria-label="App menu">
           <p className={SECTION_TITLE}>Tools</p>
           <ul className="divide-y divide-line border-y border-line">
             <li>

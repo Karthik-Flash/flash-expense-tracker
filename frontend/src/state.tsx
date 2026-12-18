@@ -2,6 +2,7 @@ import { createContext, useContext, useLayoutEffect, useMemo, useSyncExternalSto
 
 import type { Api } from './api/client.ts'
 import { currentMonth } from './lib/dates.ts'
+import { currentScrollY, forceScrollTopOnUnlock, isScrollLocked } from './lib/scrollLock.ts'
 import { parentOf, parseHash, stack, toHash, type View } from './view.ts'
 
 export interface AppState {
@@ -52,7 +53,7 @@ export function navigate(view: View, move: Move): void {
   if (move === 'replace') {
     history.replaceState(history.state, '', hash)
   } else {
-    scrolls.set(baseOf(parseHash(location.hash)), window.scrollY)
+    scrolls.set(baseOf(parseHash(location.hash)), currentScrollY())
     history.pushState({ child: move === 'open' }, '', hash)
   }
   lastMove = move
@@ -106,11 +107,25 @@ export function useNav() {
   }
 }
 
+/** Clear saved scroll for the current list and jump cleanly to top: 0 after a delete (D-189). */
+export function requestScrollTop(container?: HTMLElement | null): void {
+  if (typeof location !== 'undefined') scrolls.set(baseOf(parseHash(location.hash)), 0)
+  forceScrollTopOnUnlock()
+  if (container) container.scrollTo({ top: 0, behavior: 'instant' })
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      if (container) container.scrollTo({ top: 0, behavior: 'instant' })
+      if (!isScrollLocked() && typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'instant' })
+    })
+  }
+}
+
 /** A new screen starts at the top; Back returns to where the list was. A sheet leaves it alone. */
 export function useScrollMemory(view: View): void {
   const base = baseOf(view)
   useLayoutEffect(() => {
-    if (lastMove === 'pop') window.scrollTo(0, scrolls.get(base) ?? 0)
-    else if (lastMove !== 'replace') window.scrollTo(0, 0)
+    if (isScrollLocked()) return
+    if (lastMove === 'pop') window.scrollTo({ top: scrolls.get(base) ?? 0, behavior: 'instant' })
+    else if (lastMove !== 'replace') window.scrollTo({ top: 0, behavior: 'instant' })
   }, [base])
 }

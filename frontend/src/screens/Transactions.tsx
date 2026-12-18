@@ -1,15 +1,15 @@
 import { useEffect, useState } from 'react'
 
 import type { CreditAnswer, Sender, Txn } from '../api/types.ts'
-import { actions, creditMark, deletedTxnIds, discard, enqueue, isStuck, markFor, markText, mergedAttachments, pendingManualTxns, personMark, retry, senderMark, shownName, STUCK_MS, timing, undo, useOutbox, waitingLabels, type Op } from '../data/outbox.ts'
+import { actions, cancelOrDeleteManualCreate, creditMark, deletedTxnIds, discard, enqueue, isStuck, markFor, markText, mergedAttachments, pendingManualTxns, personMark, retry, senderMark, shownName, STUCK_MS, timing, undo, useOutbox, waitingLabels, type Op } from '../data/outbox.ts'
 import { OpSheet } from './Sync.tsx'
 import { usePeople, useSnapshot } from '../data/store.ts'
 import { currentMonth, dayKey, dayLabel, fullLabel, today, txnClockTime } from '../lib/dates.ts'
 import { rupees } from '../lib/money.ts'
 import { deleteLocalBillRef } from '../native/ocr.ts'
 import { provisionalTxn, takeCategoryOpen } from '../provisional.ts'
-import { useApp, useNav } from '../state.tsx'
-import { Button, CategoryTile, Empty, Freshness, Icon, Loaded, MenuButton, Money, MonthSwitcher, RowButton, Section, Sheet } from '../ui.tsx'
+import { requestScrollTop, useNav } from '../state.tsx'
+import { Button, CategoryTile, Empty, Freshness, Header, Icon, Loaded, Money, MonthSwitcher, RowButton, Section, Sheet } from '../ui.tsx'
 import { asksPaidBack, countsInSpent, inCategory, investmentTag, labelName, leftFor, matches, monthTxns, partyWord, paybackLines, personKey, senderOfCredit } from './derive.ts'
 import { isCredit, nameOf, roleText, subtitle } from './common.ts'
 import { daysUntil, formatCountdown } from '../lib/bills.ts'
@@ -19,7 +19,6 @@ import { AttachBillView } from './Bills.tsx'
 import { SplitView } from './Split.tsx'
 
 export function Transactions() {
-  const { openDrawer } = useApp()
   const { view, month, replace } = useNav()
   const [load, retry] = useSnapshot()
   const cats = load.status === 'ready' ? load.data.categories : []
@@ -34,23 +33,21 @@ export function Transactions() {
   const whoName = whoPerson ? shownName(ops, whoPerson) : whoTxn ? nameOf(whoTxn) : 'Person'
   return (
     <>
-      <div className="pt-2">
-        {who ? (
+      {who ? (
+        <div className="pt-2">
           <div className="flex min-h-11 items-center gap-3 px-4">
             <h1 className="min-w-0 flex-1 truncate font-medium">Payments with {whoName}</h1>
             <button type="button" className="min-h-11 shrink-0 px-1 text-sm text-accent" onClick={() => replace({ who: null })}>Show all</button>
           </div>
-        ) : (
-          <div className="flex items-center px-4">
-            <MenuButton onClick={openDrawer} />
-            <div className="flex-1">
-              <MonthSwitcher month={month} setMonth={(m) => replace({ month: m })} latest={currentMonth()} />
-            </div>
-            <span className="size-9 shrink-0" aria-hidden="true" />
-          </div>
-        )}
-        <Freshness />
-      </div>
+          <Freshness />
+        </div>
+      ) : (
+        <>
+          <Header title="Transactions" />
+          <MonthSwitcher month={month} setMonth={(m) => replace({ month: m })} latest={currentMonth()} />
+          <Freshness />
+        </>
+      )}
       <div className="space-y-2 px-4 pt-2">
         <label className="relative block">
           <span className="sr-only">Search names</span>
@@ -362,7 +359,13 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
                   for (const b of txnBills) {
                     if (b.local_ref_key) void deleteLocalBillRef(b.local_ref_key)
                   }
-                  save(actions.deleteManualTxn(txn, item))
+                  requestScrollTop()
+                  if (txn.id < 0) {
+                    void cancelOrDeleteManualCreate(-txn.id, item)
+                    onClose()
+                  } else {
+                    save(actions.deleteManualTxn(txn, item))
+                  }
                 }}
               >
                 Delete manual payment

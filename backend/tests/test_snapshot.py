@@ -371,3 +371,37 @@ def test_the_snapshot_is_gzipped_and_its_etag_still_gives_304(client, data) -> N
     assert again.status_code == 304 and again.content == b"" and again.headers["etag"] == etag
     plain = fetch(client, **{"Accept-Encoding": "identity"})
     assert "content-encoding" not in plain.headers and plain.headers["etag"] == etag
+
+
+def test_snapshot_labels_batch_matches_detail_and_avoids_n_plus_1(client, data, db_engine) -> None:
+    """D-189: snapshot fetches all label totals+breakdowns in 2 queries instead of 3*N."""
+    from sqlalchemy import event
+
+    from tests.apiclient import bearer, get, token
+
+    def statements() -> int:
+        seen: list[str] = []
+        listen = lambda _c, _u, sql, *_a: seen.append(sql)  # noqa: E731
+        event.listen(db_engine, "before_cursor_execute", listen)
+        body(client)
+        event.remove(db_engine, "before_cursor_execute", listen)
+        return len(seen)
+
+    headers = bearer(token())
+    created_ids: list[int] = []
+    r1 = client.post("/api/v1/labels", headers=headers, json={"name": "Test Label 1"})
+    assert r1.status_code == 201
+    created_ids.append(r1.json()["id"])
+    one_label_sql = statements()
+
+    for i in range(2, 6):
+        ri = client.post("/api/v1/labels", headers=headers, json={"name": f"Test Label {i}"})
+        assert ri.status_code == 201
+        created_ids.append(ri.json()["id"])
+    five_label_sql = statements()
+    assert five_label_sql == one_label_sql
+
+    snap_labels = body(client)["labels"]
+    expected = [get(client, f"/api/v1/labels/{lid}").json() for lid in created_ids]
+    expected.sort(key=lambda x: x["name"])
+    assert [x for x in snap_labels if x["id"] in created_ids] == expected

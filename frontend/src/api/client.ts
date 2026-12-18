@@ -21,6 +21,8 @@ export interface SendAnswer {
   detail: unknown
   /** What to tell the owner when it failed. */
   message: string
+  /** Parsed JSON body on 2xx responses (used to resolve server-assigned ids for chained ops). */
+  body?: unknown
 }
 
 export interface Api {
