@@ -2669,3 +2669,30 @@ Phase 4.3 (`Transactions.tsx`, `Bills.tsx`, `AddTxn.tsx`, `Split.tsx`, `Drawer.t
 - Upgrades Left Drawer header with user avatar initials, display name, email, prominent accent
   **`Admin`** pill, and accent-highlighted **`Admin · Members & Invites`** row; filters deleted
   manual transactions and splits immediately across `Drawer`, `Split`, and `Todo`.
+
+## D-189 Linked manual-bill delete, overlay scroll lock & sync/snapshot speed (2026-12-18)
+
+Phase 4.4 (`client.ts`, `http.ts`, `outbox.ts`, `scrollLock.ts`, `state.tsx`, `ui.tsx`, `Drawer.tsx`, `BillPreview.tsx`, `Bills.tsx`, `Transactions.tsx`, `ops.py`, `v1.py`, `snapshot.py`, `splits.py`):
+- **Linked bill delete & post-log outbox race:** `SendAnswer` now surfaces parsed 2xx JSON `body`.
+  Deleting a manual bill from `Bills & Warranties` (or a negative-id optimistic manual payment) uses
+  `deleteBillWithLinked` / `cancelOrDeleteManualCreate`: removes `pending`/`failed` `POST /transactions`
+  ops in-place with zero network calls; hides `sending` creates immediately and chains
+  `DELETE /transactions/{id}` against the resolved server `id` inside the same drain pass (before the
+  snapshot refreshes); deletes resolved `confirmed` creates using the captured id; and cancels any
+  pending attachment ops before deleting a synced manual transaction. Bank/UPI auto-captured bills
+  remove only the attachment (`Remove bill attachment`). Confirmation copy clearly distinguishes
+  `Delete bill & payment` from `Remove bill attachment`.
+- **Overlay scroll lock, delete top-reset & `Transactions` title:** Adds a reference-counted,
+  SSR-safe `lockScroll()` (`frontend/src/lib/scrollLock.ts`) wired into `Sheet`, `Drawer`, and
+  `BillLightbox` with `overscroll-contain` scrollable containers, `touch-none` scrims,
+  `focus({ preventScroll: true })`, `currentScrollY()` in navigation memory, and a `!isScrollLocked()`
+  guard on `PullToRefresh`. Deleting a payment or bill invokes `requestScrollTop()` to clear saved
+  scroll and snap (`behavior: 'instant'`) to `top: 0`. `Transactions` now renders `<Header title="Transactions" />`
+  above `MonthSwitcher` (matching `Insights` and `To-do`).
+- **Sync & snapshot latency:** `outbox.ts` `drain()` now accumulates confirmed ops across passes and
+  triggers one coalesced `GET /api/v1/sync/snapshot` after the full batch completes. `ops.write()`
+  only calls `ensure_fresh()` when `recomputes=True`, so pure metadata writes (`recomputes=False`:
+  attachments, splits, cash settlements, labels, settings, checks, owner names) never block on a
+  pending full-history recompute while still bumping `data_versions`. `snapshot.py` replaces the
+  `3*N` `v1.label_detail` loop with 2-query `v1.label_details(owner, session, in_spent=inv.in_spent)`.
+  `splits.splits_of()` scopes `SplitShare` queries to `SplitShare.split_id.in_(split_ids)`.

@@ -6,7 +6,20 @@ Status, open items and where things are. Updated after every task. The commands 
 
 ## Status
 
-**Phase 4.3 Lock-In implemented on `fix/phase4.3-bill-viewer-gpay-admin-polish`** (18 Dec 2026):
+**Phase 4.4 Final Polish implemented on `fix/phase4.4-linked-delete-scroll-lock-speed`** (18 Dec 2026):
+Linked manual-bill deletion from `Bills & Warranties` with post-log outbox race handling
+(`deleteBillWithLinked`, `cancelOrDeleteManualCreate`, `SendAnswer.body` returning server-assigned
+`txn_id` to cancel `pending` creates offline, chain `DELETE /transactions/{id}` on `sending`
+creates before refresh, and remove only the attachment for bank/UPI records), added a
+reference-counted background scroll lock (`lib/scrollLock.ts`, `overscroll-contain`, pull-to-refresh
+guard, `preventScroll` focus) across `Sheet`, `Drawer`, and `BillLightbox`, reset scroll cleanly to
+`top: 0` on delete (`requestScrollTop`), added the `"Transactions"` header title to
+`Transactions.tsx`, and eliminated sync/snapshot overhead (coalescing burst drains to one snapshot
+refresh in `outbox.ts`, skipping `ensure_fresh` on `recomputes=False` metadata writes in `ops.py`,
+replacing the 3×N `label_detail` loop in `snapshot.py` with 2-query `v1.label_details`, and scoping
+`SplitShare` fetches to active `split_ids` in `splits.py`, D-189).
+
+**Phase 4.3 Lock-In merged to `main`** (18 Dec 2026):
 Fixed inline `View bill` viewer with persistent app-private `filesDir/bill_previews/<key>.jpg`
 copy (`LocalBillStore.kt`, immune to URI permission resets, `FileProvider` fallback) and solid
 opaque `bg-zinc-950` portal `BillLightbox` with pinch/tap-to-zoom and single error state (D-186);
