@@ -288,6 +288,8 @@ export interface Snapshot {
   paybacks?: PaybackLink[]
   /** Single-player bill splits (UpgradePhase 3, D-173). Absent before Phase 3. */
   splits?: Split[]
+  /** Bills, return windows & warranties (UpgradePhase 4, D-179). Absent before Phase 4. */
+  attachments?: Attachment[]
   /** Phones that upload bank SMS (5A, D-122). Absent before 5A. */
   devices?: Device[]
   /** When the newest SMS the server has arrived: where a first scan starts (5A). */
@@ -310,6 +312,21 @@ export interface OwnAccountItem {
   kind: 'bank_account' | 'credit_card' | 'wallet' | 'fd'
   last4: string[]
   source: string
+}
+
+/** Bill/receipt/warranty metadata (UpgradePhase 4, D-179). */
+export interface Attachment {
+  id: number
+  transaction_id: number
+  label: string
+  merchant_note: string | null
+  return_until_date: string | null
+  warranty_until_date: string | null
+  has_file: boolean
+  mime_type: string | null
+  size_bytes: number | null
+  created_at: string | null
+  updated_at: string | null
 }
 
 /** "All payments to <name>" (D-149): a party's default category. */

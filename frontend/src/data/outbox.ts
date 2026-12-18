@@ -913,6 +913,60 @@ export const actions = {
       targets: { txns: [txnId] },
     }
   },
+  /** UpgradePhase 4 (D-179): bills, return-window & warranty attachments via outbox. */
+  createAttachment(
+    txnId: number,
+    item: string,
+    body: {
+      label: string
+      merchant_note?: string | null
+      return_until_date?: string | null
+      warranty_until_date?: string | null
+      file_base64?: string | null
+      mime_type?: string | null
+    },
+  ): NewOp {
+    return {
+      kind: `Attach ${body.label}`,
+      item,
+      choice: body.warranty_until_date ? `Warranty until ${body.warranty_until_date}` : body.return_until_date ? `Return until ${body.return_until_date}` : 'Attached',
+      method: 'POST',
+      path: `/transactions/${txnId}/attachments`,
+      body,
+      targets: { txns: [txnId] },
+    }
+  },
+  updateAttachment(
+    attachmentId: number,
+    item: string,
+    body: {
+      label?: string
+      merchant_note?: string | null
+      return_until_date?: string | null
+      warranty_until_date?: string | null
+    },
+  ): NewOp {
+    return {
+      kind: 'Update bill',
+      item,
+      choice: 'Updated',
+      method: 'PATCH',
+      path: `/attachments/${attachmentId}`,
+      body,
+      targets: {},
+    }
+  },
+  deleteAttachment(attachmentId: number, item: string): NewOp {
+    return {
+      kind: 'Remove bill',
+      item,
+      choice: 'Removed',
+      method: 'DELETE',
+      path: `/attachments/${attachmentId}`,
+      body: null,
+      targets: {},
+    }
+  },
 }
 
 /** Optimistic manual transactions waiting in the outbox (visible offline before Render sync). */

@@ -3,7 +3,8 @@ import { useState } from 'react'
 import type { Category, PartyKind, Sender, Snapshot, Suggestion, Transfer, Txn } from '../api/types.ts'
 import { actions, checksView, enqueue, personMark, senderMark, shownName, todoView, useOutbox, type Op } from '../data/outbox.ts'
 import { usePeople, useSnapshot } from '../data/store.ts'
-import { dayLabel, istTime, monthOf, timeLabel, txnClockTime } from '../lib/dates.ts'
+import { todoExpiringBills, type ExpiringTodoBill } from '../lib/bills.ts'
+import { dayLabel, istTime, monthOf, timeLabel, today, txnClockTime } from '../lib/dates.ts'
 import { Button, CategoryChips, Freshness, Header, Icon, Loaded, Money } from '../ui.tsx'
 import { seePayments, seeTransactions, useNav } from '../state.tsx'
 import { isCredit, nameOf } from './common.ts'
@@ -17,20 +18,47 @@ const CARD = 'mx-4 mt-2.5 rounded-xl border border-line bg-surface px-3.5 py-3'
 const TAG = 'inline-flex items-center rounded-full border border-line bg-bg px-2 py-0.5 text-[0.6875rem] font-medium text-muted'
 const QUIET = 'min-h-10 px-1 text-xs font-medium text-accent'
 
+const DISMISSED_BILLS_KEY = 'flash-dismissed-bill-reminders'
+
+function loadDismissedBills(): Set<number> {
+  try {
+    const raw = localStorage.getItem(DISMISSED_BILLS_KEY)
+    const parsed = raw ? (JSON.parse(raw) as unknown) : []
+    return new Set(Array.isArray(parsed) ? parsed.filter((x): x is number => typeof x === 'number') : [])
+  } catch {
+    return new Set()
+  }
+}
+
 export function TodoScreen() {
   const [load, retry] = useSnapshot()
   const { ops } = useOutbox()
+  const { open } = useNav()
   const [filter, setFilter] = useState<TodoFilter>('all')
   const [showAnswered, setShowAnswered] = useState(false)
+  const [dismissedBills, setDismissedBills] = useState<Set<number>>(loadDismissedBills)
+  const dismissBill = (id: number) => {
+    setDismissedBills((prev) => {
+      const next = new Set(prev)
+      next.add(id)
+      try {
+        localStorage.setItem(DISMISSED_BILLS_KEY, JSON.stringify([...next]))
+      } catch {
+        // private mode
+      }
+      return next
+    })
+  }
   return (
     <>
       <Header title="To-do" />
       <Freshness />
       <Loaded load={load} retry={retry}>
-        {({ todo, categories, transactions }) => {
+        {({ todo, categories, transactions, attachments }) => {
           // An item with an answer in the outbox leaves its list at once (D-093).
           const t = todoView(todo, ops)
           const checks = checksView(transactions, ops)
+          const expiringBills = todoExpiringBills(attachments ?? [], today(), dismissedBills)
           const chips = topCategories(transactions, categories)
           const personOf = (txnId: number) => transactions.find((x) => x.id === txnId)?.person_id ?? null
           const warnFor = (key: string | null | undefined): PartyKind | undefined =>
@@ -38,7 +66,7 @@ export function TodoScreen() {
 
           const paybackCount = t.senders.length
           const categoryCount = t.merchants.length
-          const checkCount = checks.length + t.transfers.length + t.suggestions.length
+          const checkCount = checks.length + t.transfers.length + t.suggestions.length + expiringBills.length
           const openTotal = paybackCount + categoryCount + checkCount
 
           const activeFilter: TodoFilter =
@@ -110,6 +138,19 @@ export function TodoScreen() {
 
               {(activeFilter === 'all' || activeFilter === 'checks') && (
                 <>
+                  {expiringBills.length > 0 && (
+                    <GroupHeading title="Returns & warranties expiring" count={expiringBills.length}>
+                      {expiringBills.map((b) => (
+                        <ExpiringBillCard
+                          key={b.attachment.id}
+                          item={b}
+                          txn={transactions.find((x) => x.id === b.attachment.transaction_id)}
+                          onOpen={() => open({ sheet: 'bills' })}
+                          onDismiss={() => dismissBill(b.attachment.id)}
+                        />
+                      ))}
+                    </GroupHeading>
+                  )}
                   {(['self', 'investment'] as const).map((kind) => {
                     const mine = t.suggestions.filter((x) => x.kind === kind)
                     return (
@@ -416,6 +457,47 @@ function MerchantRow({ m, cats, chips, who }: { m: Snapshot['todo']['merchants']
       <div className="mt-2 flex flex-wrap justify-end gap-x-3 border-t border-line pt-1">
         <button type="button" className={QUIET} onClick={() => void enqueue(actions.leaveQuestion({ id: m.txn_id }, 'category', m.name, { merchants: [m.name] }))}>Leave as is</button>
         {who && <button type="button" className={QUIET} onClick={() => seePayments(who)}>See payments</button>}
+      </div>
+    </div>
+  )
+}
+
+function ExpiringBillCard({
+  item,
+  txn,
+  onOpen,
+  onDismiss,
+}: {
+  item: ExpiringTodoBill
+  txn?: Txn
+  onOpen: () => void
+  onDismiss: () => void
+}) {
+  const title = item.attachment.merchant_note || (txn ? nameOf(txn) : item.attachment.label)
+  return (
+    <div className={CARD}>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="truncate font-medium">{title}</p>
+          <p className="mt-0.5 text-xs text-danger font-medium">{item.badge.text}</p>
+        </div>
+        {txn && <Money paise={txn.amount_paise} exact />}
+      </div>
+      <div className="mt-2.5 flex justify-end gap-2">
+        <button
+          type="button"
+          onClick={onDismiss}
+          className="min-h-9 rounded-full border border-line bg-bg px-3 text-xs font-medium text-muted"
+        >
+          Dismiss
+        </button>
+        <button
+          type="button"
+          onClick={onOpen}
+          className="min-h-9 rounded-full bg-accent px-3.5 text-xs font-semibold text-on-accent"
+        >
+          Open bill
+        </button>
       </div>
     </div>
   )
