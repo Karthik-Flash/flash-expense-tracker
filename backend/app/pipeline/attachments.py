@@ -61,9 +61,12 @@ def serialize_attachment(row: Attachment) -> dict:
 
 
 def attachments_of(session: Session, owner_id: uuid.UUID) -> list[dict]:
-    """Every attachment of `owner_id`, newest first (used by GET /attachments & snapshot)."""
+    """Every attachment on an active transaction of `owner_id`, newest first."""
     rows = session.scalars(
-        select(Attachment).where(Attachment.owner_id == owner_id).order_by(Attachment.id.desc())
+        select(Attachment)
+        .join(Transaction, Transaction.id == Attachment.transaction_id)
+        .where(Attachment.owner_id == owner_id, Transaction.status == "active")
+        .order_by(Attachment.id.desc())
     ).all()
     return [serialize_attachment(r) for r in rows]
 

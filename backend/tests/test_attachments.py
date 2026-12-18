@@ -76,6 +76,17 @@ def test_attachment_metadata_crud_and_snapshot(client) -> None:
     assert r_del.status_code == 200 and r_del.json()["deleted"] is True
     assert get(client, "/api/v1/attachments").json()["attachments"] == []
 
+    # Deleting a manual transaction hides its attachments immediately from /attachments & snapshot
+    r_att2 = client.post(
+        f"/api/v1/transactions/{txn_id}/attachments",
+        headers=_hdr(),
+        json={"label": "Invoice", "return_until_date": "2026-12-25"},
+    )
+    assert r_att2.status_code == 201
+    assert client.delete(f"/api/v1/transactions/{txn_id}", headers=_hdr()).status_code == 200
+    assert get(client, "/api/v1/attachments").json()["attachments"] == []
+    assert get(client, "/api/v1/sync/snapshot").json()["attachments"] == []
+
 
 def test_attachment_file_upload_signed_url_validation_and_cleanup(client, monkeypatch) -> None:
     """Validates MIME + <=5MB cap, stores under owner-prefixed path, and cleans up on delete."""

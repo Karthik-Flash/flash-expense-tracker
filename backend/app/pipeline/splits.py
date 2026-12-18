@@ -95,9 +95,12 @@ def serialize_split(split: Split, shares: list[SplitShare]) -> dict:
 
 
 def splits_of(session: Session, owner_id: uuid.UUID) -> list[dict]:
-    """Every split of `owner_id`, newest first, with nested participant shares."""
+    """Every split on an active transaction of `owner_id`, newest first, with participant shares."""
     splits = session.scalars(
-        select(Split).where(Split.owner_id == owner_id).order_by(Split.id.desc())
+        select(Split)
+        .join(Transaction, Transaction.id == Split.transaction_id)
+        .where(Split.owner_id == owner_id, Transaction.status == "active")
+        .order_by(Split.id.desc())
     ).all()
     if not splits:
         return []
