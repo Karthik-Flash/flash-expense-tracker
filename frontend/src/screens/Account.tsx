@@ -246,7 +246,7 @@ export function PrivacySheet({ onClose }: { onClose: () => void }) {
       <div className="space-y-3 px-4 py-4 text-sm">
         <ul className="list-disc space-y-2 pl-5">
           <li><strong>Payment notification, bank SMS parsing, and receipt OCR run 100% on your phone.</strong> Raw notification text, raw SMS text, and raw OCR text never leave your device and are never stored on our servers.</li>
-          <li>If you choose to attach a bill or warranty photo, a compressed copy (≤5 MB) is stored privately under your account and deleted when you delete the bill or your account.</li>
+          <li><strong>Bill &amp; warranty photos stay on your phone.</strong> Receipt photos and PDFs are never uploaded to our servers — they stay in your phone’s Gallery (or app-private storage if you toggle Gallery off). Only lightweight metadata (dates, note, and optional scanned dish names/amounts) syncs to your account.</li>
           <li>Only extracted payment details are synced to your account: amount, time, direction, bank/UPI app, last 4 digits, payee, and payment reference. Never OTPs, promotions, collect requests, or personal messages.</li>
           <li>Your answers: names, bank accounts/cards (last 4 digits), categories, labels, one-tap notification replies, and who sent you money.</li>
           <li>Your email, to sign in. Your password is kept by the sign-in service, not by Flash.</li>
