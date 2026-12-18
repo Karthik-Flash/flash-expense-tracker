@@ -1,10 +1,25 @@
-// Single-player bill splitting pure helpers (UpgradePhase 3, D-173):
-// exact integer-paise math, strict VPA validation, compact /pay links, and WhatsApp share text.
+// Single-player bill splitting pure helpers (UpgradePhase 3 & 3.1, D-173, D-175):
+// exact integer-paise math, locked-share rebalancing, masked-VPA filtering,
+// strict VPA validation, compact /pay links, and beautified WhatsApp cards.
 
+import type { Person, Split } from '../api/types.ts'
 import { rupees } from './money.ts'
 
 export const PAY_BASE_URL = 'https://flash-expense-tracker.vercel.app/pay'
 const VPA_RE = /^[A-Za-z0-9._-]{2,64}@[A-Za-z0-9.-]{2,32}$/
+const JUNK_NAMES = new Set([
+  'upi',
+  'web upi',
+  'bank transfer',
+  'bank transfer in',
+  'cash withdrawal',
+  'merchant',
+  'unknown',
+  'person',
+  'manual payment',
+  'cash expense',
+  'manual credit',
+])
 
 export function isValidVpa(raw: string): boolean {
   return VPA_RE.test(raw.trim())
@@ -12,6 +27,69 @@ export function isValidVpa(raw: string): boolean {
 
 export function cleanVpa(raw: string): string {
   return raw.trim().toLowerCase()
+}
+
+/** True ONLY for clean human/merchant names — strictly rejects masked VPAs (`*7008@ybl`),
+ *  raw handles (`name@okaxis`), pure phone numbers, and generic bank placeholders (D-175). */
+export function isCleanHumanName(raw: string | null | undefined): boolean {
+  const s = (raw ?? '').trim().replace(/\s+/g, ' ')
+  if (s.length < 2) return false
+  if (s.includes('*') || s.includes('@')) return false
+  if (JUNK_NAMES.has(s.toLowerCase())) return false
+  const letters = (s.match(/[a-zA-Z]/g) ?? []).length
+  const digits = (s.match(/\d/g) ?? []).length
+  if (letters < 2) return false
+  if (digits >= 6 || digits > letters) return false
+  return true
+}
+
+/** Clean split title: prefers user note, else payee name only if it is not a masked VPA/junk. */
+export function cleanSplitTitle(note: string | null | undefined, payeeName: string | null | undefined): string {
+  const n = (note ?? '').trim()
+  if (n) return n
+  if (isCleanHumanName(payeeName)) return (payeeName ?? '').trim()
+  return 'Bill split'
+}
+
+export interface SuggestedParticipant {
+  key: string | null
+  name: string
+  initial: string
+  recent: boolean
+}
+
+/** Build clean suggested participant chips: recent split friends first, then named/friend
+ *  People. Never leaks masked VPAs (`*7008@ybl`), raw `@` handles, or phone numbers (D-175). */
+export function suggestSplitParticipants(
+  people: Pick<Person, 'key' | 'name' | 'named' | 'role'>[],
+  recentSplits: Pick<Split, 'shares'>[],
+  limit = 8,
+): SuggestedParticipant[] {
+  const seen = new Set<string>()
+  const out: SuggestedParticipant[] = []
+  const push = (name: string | null | undefined, key: string | null, recent: boolean) => {
+    if (out.length >= limit || !isCleanHumanName(name)) return
+    const clean = name!.trim().replace(/\s+/g, ' ')
+    const norm = clean.toLowerCase()
+    if (seen.has(norm)) return
+    seen.add(norm)
+    out.push({ key, name: clean, initial: clean[0].toUpperCase(), recent })
+  }
+
+  for (const sp of recentSplits) {
+    for (const sh of sp.shares) {
+      push(sh.participant_name, sh.person_id, true)
+    }
+  }
+  const ranked = [...people].sort((a, b) => {
+    const score = (p: Pick<Person, 'named' | 'role'>) =>
+      (p.role === 'friend' ? 4 : p.role === 'income' ? 2 : 0) + (p.named ? 2 : 0)
+    return score(b) - score(a)
+  })
+  for (const p of ranked) {
+    push(p.name, p.key, false)
+  }
+  return out
 }
 
 /** Exact integer-paise equal split across `headcount` people (owner is index 0).
@@ -23,6 +101,52 @@ export function equalSplitPaise(totalPaise: number, headcount: number): number[]
   const base = Math.floor(totalPaise / headcount)
   const rem = totalPaise - base * headcount
   return Array.from({ length: headcount }, (_, i) => base + (i < rem ? 1 : 0))
+}
+
+/** Rebalance unlocked shares in exact integer paise when one or more participants have locked
+ *  custom amounts. Preserves `ownerPaise + sum(friendPaise) === totalPaise` whenever at least
+ *  one slot is unlocked and locked totals do not exceed `totalPaise` (D-175). */
+export function rebalanceLockedShares(
+  totalPaise: number,
+  owner: { locked: boolean; paise: number },
+  friends: { locked: boolean; paise: number }[],
+): { ownerPaise: number; friendPaise: number[]; remainingPaise: number } {
+  const lockedSum =
+    (owner.locked ? owner.paise : 0) +
+    friends.reduce((sum, f) => sum + (f.locked ? f.paise : 0), 0)
+  const unlockedIndices: number[] = []
+  if (!owner.locked) unlockedIndices.push(-1)
+  friends.forEach((f, i) => {
+    if (!f.locked) unlockedIndices.push(i)
+  })
+
+  if (unlockedIndices.length === 0) {
+    return {
+      ownerPaise: owner.paise,
+      friendPaise: friends.map((f) => f.paise),
+      remainingPaise: totalPaise - lockedSum,
+    }
+  }
+
+  const pool = totalPaise - lockedSum
+  if (pool < 0) {
+    return {
+      ownerPaise: owner.locked ? owner.paise : 0,
+      friendPaise: friends.map((f) => (f.locked ? f.paise : 0)),
+      remainingPaise: pool,
+    }
+  }
+
+  const base = Math.floor(pool / unlockedIndices.length)
+  const rem = pool - base * unlockedIndices.length
+  let ownerOut = owner.paise
+  const friendsOut = friends.map((f) => f.paise)
+  unlockedIndices.forEach((slot, k) => {
+    const val = base + (k < rem ? 1 : 0)
+    if (slot === -1) ownerOut = val
+    else friendsOut[slot] = val
+  })
+  return { ownerPaise: ownerOut, friendPaise: friendsOut, remainingPaise: 0 }
 }
 
 /** Exact decimal rupee string from integer paise ("200" or "200.50") without floating-point math. */
@@ -40,7 +164,7 @@ export interface PayParams {
   note?: string | null
 }
 
-/** Compact public /pay redirect URL (static ~2 KB page on Vercel; zero backend/API load). */
+/** Compact public /pay redirect URL (static ~2.5 KB page on Vercel; zero backend/API load). */
 export function buildPayUrl(p: PayParams): string {
   const vpa = cleanVpa(p.vpa)
   const qs = new URLSearchParams()
@@ -74,36 +198,51 @@ export interface ShareLine {
   status: 'pending' | 'partial' | 'settled'
 }
 
-/** Compact WhatsApp group breakdown with short clickable /pay link (when all unpaid shares match
- *  or general pay link) + UPI ID fallback. */
+/** Crisp, readable WhatsApp group breakdown card with clickable /pay link + UPI ID (D-175). */
 export function buildGroupWhatsAppText(input: {
   title: string
   totalPaise: number
   ownerSharePaise: number
   shares: ShareLine[]
+  mode?: 'equal' | 'exact' | 'itemized'
   vpa?: string | null
   ownerName?: string | null
 }): string {
+  const totalPeople = input.shares.length + 1
+  const allAmounts = [input.ownerSharePaise, ...input.shares.map((s) => s.share_paise)]
+  const isEqual = input.mode === 'equal' || (Math.max(...allAmounts) - Math.min(...allAmounts) <= 1 && allAmounts.length >= 2)
+  const subtitle = isEqual
+    ? `Split equally (${totalPeople} people · ${rupees(input.shares[0]?.share_paise ?? input.ownerSharePaise, true)} each)`
+    : `${input.mode === 'exact' ? 'Exact split' : 'Itemized split'} (${totalPeople} people)`
+
   const lines: string[] = [
-    `*${input.title}* · Total ${rupees(input.totalPaise, true)}`,
-    `• Me: ${rupees(input.ownerSharePaise, true)} (paid)`,
+    `*${input.title}* — ${rupees(input.totalPaise, true)}`,
+    subtitle,
+    '',
+    `• You — ${rupees(input.ownerSharePaise, true)} ✅`,
   ]
   const unpaid = input.shares.filter((s) => s.pending_paise > 0)
   for (const s of input.shares) {
-    const tag = s.status === 'settled' ? ' (settled)' : s.status === 'partial' ? ` (${rupees(s.pending_paise, true)} left)` : ''
-    lines.push(`• ${s.participant_name}: ${rupees(s.share_paise, true)}${tag}`)
+    const tag =
+      s.status === 'settled'
+        ? ' ✅'
+        : s.status === 'partial'
+          ? ` (${rupees(s.pending_paise, true)} left)`
+          : ''
+    lines.push(`• ${s.participant_name} — ${rupees(s.share_paise, true)}${tag}`)
   }
   const vpa = input.vpa && isValidVpa(input.vpa) ? cleanVpa(input.vpa) : null
   if (vpa) {
     const uniquePending = new Set(unpaid.map((u) => u.pending_paise))
     const sharedAmt = uniquePending.size === 1 ? [...uniquePending][0] : 0
-    lines.push(`UPI: ${vpa}`)
-    lines.push(`Pay: ${buildPayUrl({ vpa, amountPaise: sharedAmt, name: input.ownerName, note: input.title })}`)
+    lines.push('')
+    lines.push(`Pay via UPI: ${buildPayUrl({ vpa, amountPaise: sharedAmt, name: input.ownerName, note: input.title })}`)
+    lines.push(`UPI ID: ${vpa}`)
   }
   return lines.join('\n')
 }
 
-/** Concise 1-to-1 WhatsApp nudge message for one friend with their exact pending share. */
+/** Concise, polite 1-to-1 WhatsApp DM nudge for one friend with exact pending share + /pay link. */
 export function buildFriendNudgeText(input: {
   title: string
   friendName: string
@@ -114,7 +253,7 @@ export function buildFriendNudgeText(input: {
   const amt = rupees(input.pendingPaise, true)
   const vpa = input.vpa && isValidVpa(input.vpa) ? cleanVpa(input.vpa) : null
   if (!vpa) {
-    return `Hey ${input.friendName}, quick reminder for ${input.title}: your share is ${amt}.`
+    return `Hi ${input.friendName}! Quick reminder for *${input.title}* — your share is ${amt}.`
   }
   const link = buildPayUrl({
     vpa,
@@ -122,7 +261,7 @@ export function buildFriendNudgeText(input: {
     name: input.ownerName,
     note: input.title,
   })
-  return `Hey ${input.friendName}, your share for ${input.title} is ${amt}.\nUPI: ${vpa}\nPay: ${link}`
+  return `Hi ${input.friendName}! Your share for *${input.title}* is ${amt}.\n\nPay via UPI: ${link}\nUPI ID: ${vpa}`
 }
 
 /** Opens WhatsApp with pre-filled text (works on Android WebView + mobile browsers). */
