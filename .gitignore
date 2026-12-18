@@ -29,6 +29,8 @@ dev-dist/
 *.tsbuildinfo
 *.local
 *.log
+*.tmp
+*.bak
 
 # --- Editors / OS ------------------------------------------------------------
 .vscode/*
