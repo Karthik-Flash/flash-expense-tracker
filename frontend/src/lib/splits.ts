@@ -29,7 +29,26 @@ export function cleanVpa(raw: string): string {
   return raw.trim().toLowerCase()
 }
 
-/** True ONLY for clean human/merchant names — strictly rejects masked VPAs (`*7008@ybl`),
+/** Clean display name for the account owner (from profile.names), falling back to "Me". */
+export function formatOwnerDisplayName(names: readonly (string | null | undefined)[] | null | undefined): string {
+  for (const raw of names ?? []) {
+    const clean = (raw ?? '').trim().replace(/\s+/g, ' ')
+    if (clean.length < 2) continue
+    if (clean.includes('@') || clean.includes('*')) continue
+    const allUpperOrLower = clean === clean.toUpperCase() || clean === clean.toLowerCase()
+    if (allUpperOrLower) {
+      return clean
+        .toLowerCase()
+        .split(' ')
+        .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
+        .join(' ')
+    }
+    return clean
+  }
+  return 'Me'
+}
+
+/** True ONLY for clean human/merchant names — strictly rejects masked VPAs (`*0008@ybl`),
  *  raw handles (`name@okaxis`), pure phone numbers, and generic bank placeholders (D-175). */
 export function isCleanHumanName(raw: string | null | undefined): boolean {
   const s = (raw ?? '').trim().replace(/\s+/g, ' ')
@@ -215,11 +234,13 @@ export function buildGroupWhatsAppText(input: {
     ? `Split equally (${totalPeople} people · ${rupees(input.shares[0]?.share_paise ?? input.ownerSharePaise, true)} each)`
     : `${input.mode === 'exact' ? 'Exact split' : 'Itemized split'} (${totalPeople} people)`
 
+  const ownerLabel = formatOwnerDisplayName([input.ownerName])
+  const payName = ownerLabel === 'Me' ? null : ownerLabel
   const lines: string[] = [
     `*${input.title}* — ${rupees(input.totalPaise, true)}`,
     subtitle,
     '',
-    `• You — ${rupees(input.ownerSharePaise, true)} ✅`,
+    `• ${ownerLabel} — ${rupees(input.ownerSharePaise, true)} ✅`,
   ]
   const unpaid = input.shares.filter((s) => s.pending_paise > 0)
   for (const s of input.shares) {
@@ -236,7 +257,7 @@ export function buildGroupWhatsAppText(input: {
     const uniquePending = new Set(unpaid.map((u) => u.pending_paise))
     const sharedAmt = uniquePending.size === 1 ? [...uniquePending][0] : 0
     lines.push('')
-    lines.push(`Pay via UPI: ${buildPayUrl({ vpa, amountPaise: sharedAmt, name: input.ownerName, note: input.title })}`)
+    lines.push(`Pay via UPI: ${buildPayUrl({ vpa, amountPaise: sharedAmt, name: payName, note: input.title })}`)
     lines.push(`UPI ID: ${vpa}`)
   }
   return lines.join('\n')
@@ -255,10 +276,12 @@ export function buildFriendNudgeText(input: {
   if (!vpa) {
     return `Hi ${input.friendName}! Quick reminder for *${input.title}* — your share is ${amt}.`
   }
+  const ownerLabel = formatOwnerDisplayName([input.ownerName])
+  const payName = ownerLabel === 'Me' ? null : ownerLabel
   const link = buildPayUrl({
     vpa,
     amountPaise: input.pendingPaise,
-    name: input.ownerName,
+    name: payName,
     note: input.title,
   })
   return `Hi ${input.friendName}! Your share for *${input.title}* is ${amt}.\n\nPay via UPI: ${link}\nUPI ID: ${vpa}`
@@ -288,4 +311,19 @@ export function currentUpiVpa(
     return v || null
   }
   return savedVpa ?? null
+}
+
+// One-shot handoff so tapping a split row in Splits & People opens TxnSheet directly in SplitView.
+let pendingSplitOpenTxnId: number | null = null
+
+export function requestSplitOpen(txnId: number): void {
+  pendingSplitOpenTxnId = txnId
+}
+
+export function takeSplitOpen(txnId: number): boolean {
+  if (pendingSplitOpenTxnId === txnId) {
+    pendingSplitOpenTxnId = null
+    return true
+  }
+  return false
 }

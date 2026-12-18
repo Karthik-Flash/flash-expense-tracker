@@ -11,6 +11,7 @@ import { useApp, useNav } from '../state.tsx'
 import { Button, CategoryTile, Empty, Freshness, Icon, Loaded, MenuButton, Money, MonthSwitcher, RowButton, Section, Sheet } from '../ui.tsx'
 import { asksPaidBack, countsInSpent, inCategory, investmentTag, labelName, leftFor, matches, monthTxns, partyWord, paybackLines, personKey, senderOfCredit } from './derive.ts'
 import { isCredit, nameOf, roleText, subtitle } from './common.ts'
+import { takeSplitOpen } from '../lib/splits.ts'
 import { SplitView } from './Split.tsx'
 
 export function Transactions() {
@@ -195,8 +196,13 @@ export function TxnList({ txns, title, empty = 'No transactions.' }: { txns: Txn
 type Step = { kind: 'detail' } | { kind: 'category' } | { kind: 'scope'; slug: string } | { kind: 'label' } | { kind: 'split' }
 
 function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
-  // "Change category" on a payment notification opens at the category list (5B-2, D-142).
-  const [step, setStep] = useState<Step>(() => (takeCategoryOpen(txn.id) && countsInSpent(txn) ? { kind: 'category' } : { kind: 'detail' }))
+  // "Change category" on a payment notification opens at the category list (5B-2, D-142);
+  // tapping a split row in Splits & People opens directly at SplitView (D-178).
+  const [step, setStep] = useState<Step>(() => {
+    if (takeSplitOpen(txn.id) && txn.direction === 'debit') return { kind: 'split' }
+    if (takeCategoryOpen(txn.id) && countsInSpent(txn)) return { kind: 'category' }
+    return { kind: 'detail' }
+  })
   const [newLabel, setNewLabel] = useState('')
   const [load] = useSnapshot()
   const { ops } = useOutbox()
@@ -232,7 +238,7 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
   const label = mark.label ? mark.label.choice : (txn.label?.name ?? 'None')
 
   return (
-    <Sheet title={item} onClose={onClose}>
+    <Sheet title={step.kind === 'split' ? 'Split bill' : item} tall={step.kind === 'split'} onClose={onClose}>
       {step.kind === 'detail' && (
         <div className="px-4 py-4">
           <p className="text-[min(1.875rem,11vw)] font-semibold whitespace-nowrap">
