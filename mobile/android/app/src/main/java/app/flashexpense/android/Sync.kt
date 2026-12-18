@@ -79,6 +79,7 @@ object Sync {
         val queue = SmsQueue(context)
         val eng = engine(context)
         val now = System.currentTimeMillis()
+        runCatching { Notify.postExpiryReminders(context, queue, now) }
         if (canRead(context) && store.cursorMs != null) {
             try {
                 scan(context, store, queue, eng, now)
@@ -144,9 +145,16 @@ object Sync {
             val outcome = Wire.outcome(status, Wire.detail(body))
             queue.log("action_sync", "${act.action} -> ${if (status > 0) status else outcome.code}")
             when (outcome) {
-                Wire.Outcome.STORED, Wire.Outcome.INVALID, Wire.Outcome.REJECTED -> {
+                Wire.Outcome.STORED, Wire.Outcome.INVALID -> {
                     queue.removeAction(act.opId)
                     if (outcome == Wire.Outcome.STORED) Events.uploaded(1)
+                }
+                Wire.Outcome.REJECTED -> {
+                    // Never drop an action on 404 while its event is still waiting locally; retry instead.
+                    if (status == 404 && queue.hasReadyEvent(act.clientEventHash)) {
+                        return Result.RETRY
+                    }
+                    queue.removeAction(act.opId)
                 }
                 Wire.Outcome.REVOKED, Wire.Outcome.SIGNED_OUT -> {
                     store.revoked = true

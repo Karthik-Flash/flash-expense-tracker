@@ -1,9 +1,13 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 
 import { actions, enqueue } from '../data/outbox.ts'
-import { useSnapshot } from '../data/store.ts'
+import { refresh, useSnapshot } from '../data/store.ts'
+import { addDaysIso, addMonthsIso } from '../lib/bills.ts'
 import { today } from '../lib/dates.ts'
 import { parsePaise } from '../lib/money.ts'
+import { formatUpiAmount } from '../lib/splits.ts'
+import { isNativeOcrAvailable, prepareWebAttachment, scanReceiptNative } from '../native/ocr.ts'
+import { useApp } from '../state.tsx'
 import { Button, Sheet } from '../ui.tsx'
 
 type Channel = 'cash' | 'upi' | 'card' | 'bank_transfer' | 'other'
@@ -23,11 +27,13 @@ function toTxnUtc(dateIst: string): string {
   return `${dateIst}T06:30:00.000Z`
 }
 
-/** Fast offline-safe manual entry sheet (?add, UpgradePhase 2). */
+/** Fast offline-safe manual entry sheet with on-device ML Kit receipt scan prefill (?add, D-180). */
 export function AddTxnSheet({ onClose }: { onClose: () => void }) {
   const [load] = useSnapshot()
+  const { api } = useApp()
   const cats = load.status === 'ready' ? load.data.categories.filter((c) => c.slug !== 'uncategorised') : []
   const labels = load.status === 'ready' ? load.data.labels : []
+  const fileRef = useRef<HTMLInputElement>(null)
 
   const [direction, setDirection] = useState<'debit' | 'credit'>('debit')
   const [amount, setAmount] = useState('')
@@ -37,32 +43,119 @@ export function AddTxnSheet({ onClose }: { onClose: () => void }) {
   const [dateIst, setDateIst] = useState<string>(today())
   const [channel, setChannel] = useState<Channel>('cash')
 
+  // Optional scanned receipt & return/warranty dates (UpgradePhase 4)
+  const [scanBusy, setScanBusy] = useState(false)
+  const [scanNote, setScanNote] = useState('')
+  const [receiptB64, setReceiptB64] = useState<string | null>(null)
+  const [receiptMime, setReceiptMime] = useState<string | null>(null)
+  const [receiptSize, setReceiptSize] = useState<number | null>(null)
+  const [returnUntil, setReturnUntil] = useState('')
+  const [warrantyUntil, setWarrantyUntil] = useState('')
+  const [saving, setSaving] = useState(false)
+
   const paise = parsePaise(amount)
   const field = 'mt-1 min-h-11 w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink'
+  const hasBillData = Boolean(receiptB64 || returnUntil || warrantyUntil)
 
-  const submit = (e: React.FormEvent) => {
+  const handleNativeScan = async (source: 'camera' | 'gallery') => {
+    setScanBusy(true)
+    setScanNote('')
+    try {
+      const res = await scanReceiptNative(source)
+      if (res.cancelled) return
+      if (res.amount_paise && res.amount_paise > 0) setAmount(formatUpiAmount(res.amount_paise))
+      if (res.merchant) setPayee(res.merchant)
+      const effectiveDate = res.date && res.date <= today() ? res.date : dateIst
+      if (res.date && res.date <= today()) setDateIst(res.date)
+      if (res.return_days_hint) setReturnUntil(addDaysIso(effectiveDate, res.return_days_hint))
+      if (res.warranty_months_hint) setWarrantyUntil(addMonthsIso(effectiveDate, res.warranty_months_hint))
+      if (res.image_base64 && res.mime_type) {
+        setReceiptB64(res.image_base64)
+        setReceiptMime(res.mime_type)
+        setReceiptSize(res.size_bytes)
+      }
+      setDirection('debit')
+      const hits = [
+        res.amount_paise ? 'amount' : null,
+        res.merchant ? 'merchant' : null,
+        res.date ? 'date' : null,
+        res.return_days_hint ? `${res.return_days_hint}d return` : null,
+        res.warranty_months_hint ? `${res.warranty_months_hint}m warranty` : null,
+      ].filter(Boolean)
+      setScanNote(hits.length ? `Scanned on-device: ${hits.join(', ')}` : 'Receipt attached on-device.')
+    } catch {
+      setScanNote('Could not scan receipt. You can still type details manually.')
+    } finally {
+      setScanBusy(false)
+    }
+  }
+
+  const handleWebFile = async (file: File | undefined) => {
+    if (!file) return
+    setScanNote('')
+    try {
+      const prep = await prepareWebAttachment(file)
+      setReceiptB64(prep.image_base64)
+      setReceiptMime(prep.mime_type)
+      setReceiptSize(prep.size_bytes)
+      setScanNote(`Receipt attached (${Math.max(1, Math.round(prep.size_bytes / 1024))} KB)`)
+    } catch (e) {
+      setScanNote(e instanceof Error ? e.message : 'Could not prepare receipt file.')
+    }
+  }
+
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!paise) return
+    if (!paise || saving) return
     const catSlug = direction === 'debit' ? category : null
     const catName = cats.find((c) => c.slug === catSlug)?.name
+    const txnPayload = {
+      direction,
+      amount_paise: paise,
+      counterparty: payee.trim() || null,
+      txn_time_utc: toTxnUtc(dateIst),
+      category: catSlug,
+      label_id: labelId ? Number(labelId) : null,
+      channel,
+    }
+
+    // If user attached a receipt/warranty, create the txn online-first so we immediately attach the bill.
+    if (hasBillData && direction === 'debit' && api.createManualTxnNow) {
+      setSaving(true)
+      try {
+        const created = await api.createManualTxnNow(txnPayload, crypto.randomUUID())
+        await enqueue(
+          actions.createAttachment(created.id, payee.trim() || 'Receipt', {
+            label: warrantyUntil ? 'Warranty card' : 'Receipt',
+            merchant_note: payee.trim() || null,
+            return_until_date: returnUntil || null,
+            warranty_until_date: warrantyUntil || null,
+            file_base64: receiptB64,
+            mime_type: receiptMime,
+          }),
+        )
+        void refresh()
+        onClose()
+        return
+      } catch {
+        // Offline or server sleeping: fall back cleanly to outbox manual transaction.
+      } finally {
+        setSaving(false)
+      }
+    }
+
     void enqueue(
       actions.createManualTxn({
-        direction,
-        amount_paise: paise,
-        counterparty: payee.trim() || null,
-        txn_time_utc: toTxnUtc(dateIst),
-        category: catSlug,
+        ...txnPayload,
         category_name: catName,
-        label_id: labelId ? Number(labelId) : null,
-        channel,
       }),
     )
     onClose()
   }
 
   return (
-    <Sheet title="Add payment" onClose={onClose}>
-      <form className="space-y-3 px-4 py-4 text-sm" onSubmit={submit}>
+    <Sheet title="Add payment" tall onClose={onClose}>
+      <form className="space-y-3.5 px-4 py-4 text-sm" onSubmit={(e) => void submit(e)}>
         <div role="group" aria-label="Type" className="grid grid-cols-2 gap-1 rounded-lg border border-line bg-surface p-1">
           {(['debit', 'credit'] as const).map((d) => (
             <button
@@ -76,6 +169,77 @@ export function AddTxnSheet({ onClose }: { onClose: () => void }) {
             </button>
           ))}
         </div>
+
+        {direction === 'debit' && (
+          <div className="rounded-xl border border-line bg-bg p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold text-ink">Scan receipt (on-device)</p>
+                <p className="text-[0.6875rem] text-muted">Prefills amount, merchant, date &amp; warranty locally</p>
+              </div>
+              <div className="flex gap-1.5">
+                {isNativeOcrAvailable() ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={scanBusy}
+                      onClick={() => void handleNativeScan('camera')}
+                      className="min-h-9 rounded-full bg-accent px-3 text-xs font-semibold text-on-accent"
+                    >
+                      {scanBusy ? 'Scanning…' : 'Camera'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={scanBusy}
+                      onClick={() => void handleNativeScan('gallery')}
+                      className="min-h-9 rounded-full border border-line bg-surface px-3 text-xs font-medium text-ink"
+                    >
+                      Gallery
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <input
+                      ref={fileRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,application/pdf"
+                      className="hidden"
+                      onChange={(e) => void handleWebFile(e.target.files?.[0])}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => fileRef.current?.click()}
+                      className="min-h-9 rounded-full border border-line bg-surface px-3 text-xs font-medium text-ink"
+                    >
+                      Attach receipt
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+            {(scanNote || receiptSize) && (
+              <div className="mt-2 flex items-center justify-between gap-2 text-xs">
+                <span className="text-positive">
+                  {scanNote || `Receipt ready (${Math.max(1, Math.round((receiptSize ?? 0) / 1024))} KB)`}
+                </span>
+                {receiptB64 && (
+                  <button
+                    type="button"
+                    className="text-danger"
+                    onClick={() => {
+                      setReceiptB64(null)
+                      setReceiptMime(null)
+                      setReceiptSize(null)
+                      setScanNote('')
+                    }}
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         <label className="block text-xs text-muted">
           Amount (₹)
@@ -129,6 +293,19 @@ export function AddTxnSheet({ onClose }: { onClose: () => void }) {
           </label>
         </div>
 
+        {direction === 'debit' && (
+          <div className="grid grid-cols-2 gap-2">
+            <label className="block text-xs text-muted">
+              Return until (optional)
+              <input type="date" value={returnUntil} onChange={(e) => setReturnUntil(e.target.value)} className={field} />
+            </label>
+            <label className="block text-xs text-muted">
+              Warranty until (optional)
+              <input type="date" value={warrantyUntil} onChange={(e) => setWarrantyUntil(e.target.value)} className={field} />
+            </label>
+          </div>
+        )}
+
         {labels.length > 0 && (
           <label className="block text-xs text-muted">
             Label (optional)
@@ -142,8 +319,8 @@ export function AddTxnSheet({ onClose }: { onClose: () => void }) {
         )}
 
         <div className="flex items-center gap-2 pt-1">
-          <Button type="submit" kind="primary" disabled={!paise} className="flex-1">
-            Save {direction === 'debit' ? 'expense' : 'credit'}
+          <Button type="submit" kind="primary" disabled={!paise || saving} className="flex-1">
+            {saving ? 'Saving…' : `Save ${direction === 'debit' ? 'expense' : 'credit'}`}
           </Button>
           <Button type="button" onClick={onClose}>Cancel</Button>
         </div>

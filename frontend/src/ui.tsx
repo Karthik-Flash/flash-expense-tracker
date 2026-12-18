@@ -280,7 +280,7 @@ export function CategoryChips({ chips, cats, onPick, label, current }: {
   )
 }
 
-export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Sheet({ title, onClose, tall = false, children }: { title: string; onClose: () => void; tall?: boolean; children: ReactNode }) {
   const panel = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
   useEffect(() => {
@@ -306,7 +306,9 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className="relative max-h-[85dvh] w-full max-w-[480px] overflow-y-auto rounded-t-lg border border-line bg-surface pb-[max(1rem,env(safe-area-inset-bottom))] outline-none"
+        className={`relative w-full max-w-[480px] overflow-y-auto rounded-t-2xl border border-line bg-surface pb-[max(1rem,env(safe-area-inset-bottom))] outline-none ${
+          tall ? 'max-h-[94dvh] min-h-[78dvh]' : 'max-h-[85dvh]'
+        }`}
       >
         <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-line bg-surface px-4 py-2">
           <h2 className="min-w-0 truncate font-semibold">{title}</h2>

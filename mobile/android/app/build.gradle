@@ -44,6 +44,7 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:${v.androidxCoordinatorLayoutVersion}"
     implementation "androidx.core:core-splashscreen:${v.coreSplashScreenVersion}"
     implementation "androidx.work:work-runtime-ktx:${v.workVersion}"
+    implementation "com.google.mlkit:text-recognition:16.0.1"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:${v.junitVersion}"
     androidTestImplementation "androidx.test.ext:junit:${v.androidxJunitVersion}"

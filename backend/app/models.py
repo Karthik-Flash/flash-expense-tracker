@@ -4,13 +4,14 @@ The import pipeline tables are described in docs/data-model.md.
 """
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -797,5 +798,45 @@ class SplitShare(Base):
         BigId, ForeignKey("transactions.id", ondelete="SET NULL")
     )
     status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+
+# --- Bills, Return-Window & Warranty Vault (UpgradePhase 4, D-179) ------------
+
+ATTACHMENT_MIMES = ("image/jpeg", "image/png", "image/webp", "application/pdf")
+ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024
+
+
+class Attachment(Base):
+    """Bill/receipt photo, return-window deadline, and warranty tracker linked to a transaction.
+
+    Supports metadata-only mode (storage_path NULL) or private Supabase Storage object under
+    `{owner_id}/{transaction_id}/{uuid}.{ext}` capped at 5 MB. RLS on; deleted with account."""
+
+    __tablename__ = "attachments"
+    __table_args__ = (
+        CheckConstraint(
+            f"mime_type IS NULL OR {_in('mime_type', ATTACHMENT_MIMES)}",
+            name="ck_attachment_mime",
+        ),
+        CheckConstraint(
+            f"size_bytes IS NULL OR (size_bytes > 0 AND size_bytes <= {ATTACHMENT_MAX_BYTES})",
+            name="ck_attachment_size",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column(Uuid, index=True)
+    transaction_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("transactions.id", ondelete="CASCADE"), index=True
+    )
+    storage_path: Mapped[str | None] = mapped_column(String(255))
+    mime_type: Mapped[str | None] = mapped_column(String(40))
+    size_bytes: Mapped[int | None] = mapped_column(Integer)
+    label: Mapped[str] = mapped_column(String(60), default="Receipt", server_default="Receipt")
+    merchant_note: Mapped[str | None] = mapped_column(String(160))
+    return_until_date: Mapped[date | None] = mapped_column(Date)
+    warranty_until_date: Mapped[date | None] = mapped_column(Date)
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime)

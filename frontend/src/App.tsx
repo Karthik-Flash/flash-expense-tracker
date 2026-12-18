@@ -13,6 +13,7 @@ import { connectPhone, isNativeApp, leaveApp, onBackButton, setBackHandled, sign
 import { DeleteSheet, MembersSheet, PrivacySheet, SettingsSheet, WelcomeSheet } from './screens/Account.tsx'
 import { AddTxnSheet } from './screens/AddTxn.tsx'
 import { BankSmsSheet } from './screens/BankSms.tsx'
+import { BillsSheet } from './screens/Bills.tsx'
 import { Drawer } from './screens/Drawer.tsx'
 import { CategoryDetail, Home } from './screens/Home.tsx'
 import { LabelDetail, Labels } from './screens/Labels.tsx'
@@ -346,6 +347,7 @@ function Shell({
       {view.sheet === 'privacy' && <PrivacySheet onClose={back} />}
       {view.sheet === 'welcome' && <WelcomeSheet onClose={back} />}
       {view.sheet === 'add' && <AddTxnSheet onClose={back} />}
+      {view.sheet === 'bills' && <BillsSheet onClose={back} />}
       {view.person && !view.sheet && <PersonSheet key={`${view.person}:${view.act}`} personKey={view.person} act={view.act} onClose={back} />}
     </div>
   )

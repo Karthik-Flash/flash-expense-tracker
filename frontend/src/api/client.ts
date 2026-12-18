@@ -43,6 +43,10 @@ export interface Api {
   /** GET /analytics (D-148): IST months `start` to `end`; 304 when `etag` is still current.
    *  Online only. */
   analytics(start: string, end: string, etag: string | null): Promise<AnalyticsAnswer>
+  /** GET /attachments/{id}/url (D-179): short-lived signed URL (5 min) for private receipt view. */
+  attachmentUrl?(attachmentId: number): Promise<{ url: string; mime_type: string | null }>
+  /** POST /transactions online-first when immediately chaining a scanned receipt attachment. */
+  createManualTxnNow?(body: Record<string, unknown>, opId: string): Promise<{ id: number }>
 }
 
 export class ApiError extends Error {

@@ -103,6 +103,11 @@ CASES: dict[tuple[str, str], tuple[object, bool]] = {
     ("DELETE", "/api/v1/transactions/{txn_id}/split"): (None, False),
     ("PUT", "/api/v1/splits/{split_id}/shares/{share_id}/settle"): ({}, False),
     ("DELETE", "/api/v1/splits/{split_id}/shares/{share_id}/settle"): (None, False),
+    ("GET", "/api/v1/attachments"): (None, True),
+    ("POST", "/api/v1/transactions/{txn_id}/attachments"): ({"label": "B Bill"}, False),
+    ("PATCH", "/api/v1/attachments/{attachment_id}"): ({"label": "B Hijack"}, False),
+    ("GET", "/api/v1/attachments/{attachment_id}/url"): (None, False),
+    ("DELETE", "/api/v1/attachments/{attachment_id}"): (None, False),
 }
 
 
@@ -168,6 +173,18 @@ def two_users(client, data, db_engine, monkeypatch) -> dict:
     )
     assert sp_res.status_code == 200, sp_res.text
     sp = sp_res.json()["split"]
+    att_res = client.post(
+        f"/api/v1/transactions/{named['id']}/attachments",
+        headers=a | key(),
+        json={
+            "label": "ALPHA WARRANTY",
+            "merchant_note": "ALPHA SERIAL 99",
+            "return_until_date": "2026-12-30",
+            "warranty_until_date": "2027-12-18",
+        },
+    )
+    assert att_res.status_code == 201, att_res.text
+    att_id = att_res.json()["attachment"]["id"]
     snap = client.get("/api/v1/sync/snapshot", headers=a).json()
     sender = snap["todo"]["senders"][0]["id"]
     answer_key = key()
@@ -179,11 +196,12 @@ def two_users(client, data, db_engine, monkeypatch) -> dict:
         "txn_id": txns[0], "txn_a": txns[0], "txn_b": txns[1], "A_TXN_2": txns[1],
         "sender_id": sender, "label_id": label, "A_LABEL_ID": label, "device_id": device,
         "account_id": acct_id, "split_id": sp["id"], "share_id": sp["shares"][0]["id"],
+        "attachment_id": att_id,
         "invite_id": invite, "party_id": snap["profile"]["rules"][0]["party_id"],
         "answer_key": answer_key, "answer_path": f"/api/v1/senders/{sender}",
         "markers": [
             A_LABEL, device, "ALPHA PHONE", "ALPHA HDFC",
-            "ALPHA SPLIT FRIEND", "ALPHA DINNER", *senders,
+            "ALPHA SPLIT FRIEND", "ALPHA DINNER", "ALPHA WARRANTY", "ALPHA SERIAL 99", *senders,
         ],
     }  # fmt: skip
 
@@ -202,7 +220,7 @@ def test_b_reaches_nothing_of_a_on_any_route(client, db_engine, two_users) -> No
     ids = two_users
     found = routes()
     assert found == set(CASES), f"routes without a case: {sorted(found - set(CASES))}"
-    assert len(found) == 59
+    assert len(found) == 64
     before = a_view(client)
     b = bearer(token(SUB_B))
     for (method, template), (body, own) in sorted(CASES.items()):

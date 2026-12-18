@@ -3,6 +3,8 @@ import { useEffect, useRef } from 'react'
 import { pushBack } from '../back.ts'
 import { unsynced, useOutbox } from '../data/outbox.ts'
 import { useSnapshot } from '../data/store.ts'
+import { isExpiringSoon } from '../lib/bills.ts'
+import { today } from '../lib/dates.ts'
 import { rupees } from '../lib/money.ts'
 import { isNativeApp } from '../native/sms.ts'
 import { navigate, useApp, useNav } from '../state.tsx'
@@ -27,6 +29,7 @@ export function Drawer({ onClose }: { onClose: () => void }) {
   const email = snap?.account?.email ?? null
   const pendingCount = unsynced(ops)
   const owedPaise = (snap?.splits ?? []).reduce((sum, sp) => sum + sp.pending_paise, 0)
+  const expiringBillsCount = (snap?.attachments ?? []).filter((a) => isExpiringSoon(a, today())).length
   const captureActive = Boolean(snap?.devices?.some((d) => !d.revoked_utc))
 
   useEffect(() => pushBack(onClose), [onClose])
@@ -128,15 +131,20 @@ export function Drawer({ onClose }: { onClose: () => void }) {
               </button>
             </li>
             <li>
-              <div className="flex min-h-11 items-center justify-between gap-3 px-4 text-sm text-muted">
+              <button type="button" className={ITEM} onClick={goSheet('bills')}>
                 <span className="flex min-w-0 items-center gap-2.5">
-                  <Icon name="receipt-text" className="text-muted opacity-70" />
+                  <Icon name="receipt-text" className="text-muted" />
                   <span className="truncate">Bills &amp; Warranties</span>
                 </span>
-                <span className="shrink-0 rounded-full border border-line bg-bg px-2 py-0.5 text-[0.6875rem] font-medium">
-                  Coming soon
+                <span className="flex shrink-0 items-center gap-1.5">
+                  {expiringBillsCount > 0 && (
+                    <span className="rounded-full bg-danger/15 px-2 py-0.5 text-xs font-semibold text-danger tabular-nums">
+                      {expiringBillsCount} soon
+                    </span>
+                  )}
+                  <Icon name="chevron-right" className="text-muted" />
                 </span>
-              </div>
+              </button>
             </li>
             <li>
               <button type="button" className={ITEM} onClick={goExport}>

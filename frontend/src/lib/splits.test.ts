@@ -8,6 +8,7 @@ import {
   buildUpiUri,
   cleanSplitTitle,
   equalSplitPaise,
+  formatOwnerDisplayName,
   formatUpiAmount,
   isCleanHumanName,
   isValidVpa,
@@ -53,18 +54,18 @@ test('rebalanceLockedShares preserves exact paise sum when one share is locked',
 })
 
 test('isCleanHumanName and suggestSplitParticipants strictly filter masked VPAs and phone junk', () => {
-  assert.equal(isCleanHumanName('*7008@ybl'), false)
+  assert.equal(isCleanHumanName('*0008@ybl'), false)
   assert.equal(isCleanHumanName('*1563@okaxis'), false)
   assert.equal(isCleanHumanName('alice@okhdfcbank'), false)
   assert.equal(isCleanHumanName('9876543210'), false)
   assert.equal(isCleanHumanName('Web Upi'), false)
   assert.equal(isCleanHumanName('Rahul Verma'), true)
-  assert.equal(cleanSplitTitle(null, '*7008@ybl'), 'Bill split')
+  assert.equal(cleanSplitTitle(null, '*0008@ybl'), 'Bill split')
   assert.equal(cleanSplitTitle(null, 'Test Bistro'), 'Test Bistro')
 
   const suggestions = suggestSplitParticipants(
     [
-      { key: 'p_1', name: '*7008@ybl', named: false, role: 'friend' },
+      { key: 'p_1', name: '*0008@ybl', named: false, role: 'friend' },
       { key: 'p_2', name: 'alice@okaxis', named: false, role: 'friend' },
       { key: 'p_3', name: '9876543210', named: false, role: 'friend' },
       { key: 'p_4', name: 'Priya Sharma', named: true, role: 'friend' },
@@ -125,7 +126,16 @@ test('VPA validation and compact /pay + upi://pay URL builders', () => {
   assert.equal(uri, 'upi://pay?pa=test%40okaxis&pn=Test+Owner&am=200.50&cu=INR&tn=Dinner')
 })
 
-test('WhatsApp group breakdown card and friend DM are formatted cleanly', () => {
+test('formatOwnerDisplayName title-cases owner profile name and falls back to Me', () => {
+  assert.equal(formatOwnerDisplayName(['TEST OWNER']), 'Test Owner')
+  assert.equal(formatOwnerDisplayName(['rahul verma']), 'Rahul Verma')
+  assert.equal(formatOwnerDisplayName(['Aarav']), 'Aarav')
+  assert.equal(formatOwnerDisplayName(['*0008@ybl', 'Priya Nair']), 'Priya Nair')
+  assert.equal(formatOwnerDisplayName([]), 'Me')
+  assert.equal(formatOwnerDisplayName(null), 'Me')
+})
+
+test('WhatsApp group breakdown card and friend DM use real owner name and clean /pay link', () => {
   const group = buildGroupWhatsAppText({
     title: 'Team dinner',
     totalPaise: 100_000,
@@ -136,14 +146,14 @@ test('WhatsApp group breakdown card and friend DM are formatted cleanly', () => 
       { participant_name: 'Priya', share_paise: 20_000, pending_paise: 0, status: 'settled' },
     ],
     vpa: 'test@okaxis',
-    ownerName: 'Test Owner',
+    ownerName: 'TEST OWNER',
   })
   assert.match(group, /\*Team dinner\* — ₹1,000/)
   assert.match(group, /Split equally \(3 people · ₹200 each\)/)
-  assert.match(group, /• You — ₹200 ✅/)
+  assert.match(group, /• Test Owner — ₹200 ✅/)
   assert.match(group, /• Priya — ₹200 ✅/)
   assert.match(group, /• Rahul — ₹200$|^• Rahul — ₹200\n/m)
-  assert.match(group, /Pay via UPI: https:\/\/flash-expense-tracker\.vercel\.app\/pay\?pa=test%40okaxis&am=200/)
+  assert.match(group, /Pay via UPI: https:\/\/flash-expense-tracker\.vercel\.app\/pay\?pa=test%40okaxis&am=200&pn=Test\+Owner/)
   assert.match(group, /UPI ID: test@okaxis/)
 
   const nudge = buildFriendNudgeText({
@@ -151,9 +161,9 @@ test('WhatsApp group breakdown card and friend DM are formatted cleanly', () => 
     friendName: 'Rahul',
     pendingPaise: 20_000,
     vpa: 'test@okaxis',
-    ownerName: 'Test Owner',
+    ownerName: 'TEST OWNER',
   })
   assert.match(nudge, /Hi Rahul! Your share for \*Team dinner\* is ₹200\./)
-  assert.match(nudge, /Pay via UPI: https:\/\/flash-expense-tracker\.vercel\.app\/pay\?pa=test%40okaxis&am=200/)
+  assert.match(nudge, /Pay via UPI: https:\/\/flash-expense-tracker\.vercel\.app\/pay\?pa=test%40okaxis&am=200&pn=Test\+Owner/)
   assert.match(nudge, /UPI ID: test@okaxis/)
 })

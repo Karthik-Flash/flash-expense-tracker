@@ -44,6 +44,7 @@ SETTING_TABLES = {"owner_settings"}  # 0016: "Count investments in Spent" (D-136
 VERSION_TABLES = {"data_versions"}  # 0017: the snapshot's data version (D-140)
 INGEST_TABLES = {"ingest_events"}  # 0020: structured on-device events (zero raw SMS)
 SPLIT_TABLES = {"splits", "split_shares"}  # 0022: single-player bill splits (D-173)
+ATTACHMENT_TABLES = {"attachments"}  # 0023: bills, return windows & warranties (D-179)
 NEW_TABLES = (
     PIPELINE_TABLES
     | OWNER_TABLES
@@ -59,6 +60,7 @@ NEW_TABLES = (
     | VERSION_TABLES
     | INGEST_TABLES
     | SPLIT_TABLES
+    | ATTACHMENT_TABLES
 )  # every app table but heartbeat
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 NEWER_COLUMNS = {"origin", "utr_norm"}  # Phase 2 tables' columns added later (0017, 0020)

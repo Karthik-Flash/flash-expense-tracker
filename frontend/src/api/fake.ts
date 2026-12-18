@@ -762,6 +762,14 @@ export class FakeApi implements Api {
     })
   }
 
+  attachmentUrl(): Promise<{ url: string; mime_type: string | null }> {
+    return Promise.reject(new ApiError(404, 'No receipt image stored in demo mode.'))
+  }
+
+  createManualTxnNow(): Promise<{ id: number }> {
+    return Promise.resolve({ id: Math.max(1, ...this.rows.map((r) => r.id)) + 1 })
+  }
+
   /** As owner_actions.looks_right, not_a_payment and count_again (D-101, D-103). */
   private check(txnId: number, what: string, method: string): void {
     const row = this.rows.find((r) => r.id === txnId)

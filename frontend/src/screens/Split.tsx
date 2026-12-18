@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import type { Snapshot, Split, SplitShare, Txn } from '../api/types.ts'
 import { actions, enqueue, useOutbox } from '../data/outbox.ts'
@@ -11,12 +11,15 @@ import {
   cleanSplitTitle,
   cleanVpa,
   currentUpiVpa,
+  formatOwnerDisplayName,
   formatUpiAmount,
   isValidVpa,
   openWhatsApp,
   rebalanceLockedShares,
+  requestSplitOpen,
   suggestSplitParticipants,
 } from '../lib/splits.ts'
+import { useNav } from '../state.tsx'
 import { Button, Money } from '../ui.tsx'
 import { nameOf } from './common.ts'
 
@@ -31,8 +34,8 @@ interface DraftFriend {
   paise: number
 }
 
-const FIELD = 'min-h-10 w-full rounded-lg border border-line bg-bg px-3 text-sm text-ink'
-const PILL = 'min-h-9 rounded-full border border-line bg-bg px-3 text-xs font-medium text-ink active:bg-press'
+const FIELD = 'min-h-11 w-full rounded-xl border border-line bg-bg px-3.5 text-sm text-ink'
+const PILL = 'min-h-9 rounded-full border border-line bg-bg px-3.5 text-xs font-medium text-ink active:bg-press'
 
 const AVATAR_TONES = [
   'bg-blue-500/15 text-blue-400',
@@ -43,10 +46,10 @@ const AVATAR_TONES = [
   'bg-cyan-500/15 text-cyan-400',
 ]
 
-function Avatar({ name, size = 'md' }: { name: string; size?: 'sm' | 'md' }) {
+function Avatar({ name, size = 'md' }: { name: string; size?: 'sm' | 'md' | 'lg' }) {
   const ch = (name.trim()[0] || '?').toUpperCase()
   const tone = AVATAR_TONES[ch.charCodeAt(0) % AVATAR_TONES.length]
-  const dim = size === 'sm' ? 'size-6 text-[0.6875rem]' : 'size-8 text-xs'
+  const dim = size === 'sm' ? 'size-6 text-[0.6875rem]' : size === 'lg' ? 'size-10 text-sm' : 'size-9 text-xs'
   return (
     <span aria-hidden="true" className={`flex shrink-0 items-center justify-center rounded-full font-semibold ${dim} ${tone}`}>
       {ch}
@@ -54,11 +57,11 @@ function Avatar({ name, size = 'md' }: { name: string; size?: 'sm' | 'md' }) {
   )
 }
 
-function WhatsAppIcon({ className = 'size-4' }: { className?: string }) {
+/** Crisp single-path filled WhatsApp icon (`viewBox="0 0 24 24"`). */
+export function WhatsAppIcon({ className = 'size-4' }: { className?: string }) {
   return (
-    <svg viewBox="0 0 24 24" className={`shrink-0 ${className}`} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 20.5l1.6-5.2A8.5 8.5 0 1 1 21 11.5Z" />
-      <path d="M9.5 9.2c.2-.5.5-.5.8-.5h.5c.2 0 .4.1.5.4l.7 1.6c.1.3 0 .5-.1.7l-.5.6c.5.9 1.2 1.6 2.1 2.1l.6-.5c.2-.2.4-.2.7-.1l1.6.7c.3.1.4.3.4.5v.5c0 .3 0 .6-.5.8-.6.3-1.9.4-3.7-.4-1.8-.8-3.2-2.2-4-4-.8-1.8-.7-3.1-.4-3.7Z" />
+    <svg viewBox="0 0 24 24" className={`shrink-0 ${className}`} fill="currentColor" aria-hidden="true">
+      <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.82 9.82 0 0 0 12.04 2Zm5.78 14.01c-.24.68-1.41 1.3-1.95 1.38-.5.07-1.13.1-1.82-.11-.42-.13-.96-.31-1.65-.61-2.9-1.25-4.79-4.17-4.94-4.36-.14-.2-1.18-1.57-1.18-3s.75-2.12 1.01-2.41c.27-.29.58-.36.77-.36h.56c.18 0 .42-.07.66.5.24.58.82 2.01.89 2.16.07.14.12.31.02.5-.09.2-.14.31-.29.48-.14.17-.3.38-.43.51-.14.14-.29.3-.13.59.17.29.75 1.24 1.61 2.01 1.11.99 2.04 1.29 2.33 1.44.29.14.46.12.63-.07.17-.2.73-.85.92-1.14.19-.29.39-.24.65-.14.27.1 1.69.8 1.98.94.29.14.48.22.56.34.07.12.07.7-.17 1.38Z" />
     </svg>
   )
 }
@@ -79,14 +82,15 @@ function matchingCredits(transactions: Txn[], txn: Txn | undefined, share: Split
     .slice(0, 5)
 }
 
-/** Streamlined 3-tap Split manager rendered inside TxnSheet (step = 'split', D-173, D-175). */
+/** Spacious Splitwise-style Split manager inside TxnSheet (D-173, D-175, D-178). */
 export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onBack: () => void }) {
   const [load] = useSnapshot()
   const { people } = usePeople()
   const { ops } = useOutbox()
   const snap = load.status === 'ready' ? load.data : null
   const upiVpa = currentUpiVpa(snap?.profile?.settings?.upi_vpa, ops)
-  const ownerName = snap?.profile?.names?.[0] ?? null
+  const ownerDisplayName = formatOwnerDisplayName(snap?.profile?.names)
+  const ownerParam = ownerDisplayName === 'Me' ? null : ownerDisplayName
   const defaultTitle = cleanSplitTitle(split?.note, nameOf(txn))
 
   const [editing, setEditing] = useState(!split)
@@ -110,9 +114,9 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
   const [newFriendName, setNewFriendName] = useState('')
   const [vpaDraft, setVpaDraft] = useState(upiVpa ?? '')
   const [copied, setCopied] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const [settlingShareId, setSettlingShareId] = useState<number | null>(null)
 
-  // Strictly clean human suggestions: zero `*7008@ybl` or raw `@` handles (D-175).
   const suggestions = suggestSplitParticipants(people, snap?.splits ?? [], 8)
   const headcount = friends.length + 1
 
@@ -140,10 +144,7 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
     share_paise: balance.friendPaise[i] ?? 0,
     person_id: f.personId,
   }))
-  const allEqual =
-    mode === 'equal' &&
-    !ownerLocked &&
-    friends.every((f) => !f.locked)
+  const allEqual = mode === 'equal' && !ownerLocked && friends.every((f) => !f.locked)
 
   const canSave =
     computedShares.length >= 1 &&
@@ -183,9 +184,7 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
     const parsed = parsePaise(raw)
     setFriends((prev) =>
       prev.map((f) =>
-        f.id === id
-          ? { ...f, amountText: raw, locked: raw.trim() !== '', paise: parsed ?? 0 }
-          : f,
+        f.id === id ? { ...f, amountText: raw, locked: raw.trim() !== '', paise: parsed ?? 0 } : f,
       ),
     )
     if (mode === 'equal' && raw.trim() !== '') setMode('exact')
@@ -225,7 +224,7 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
           status: 'pending',
         })),
         vpa: upiVpa,
-        ownerName,
+        ownerName: ownerParam,
       })
       openWhatsApp(text)
     }
@@ -242,7 +241,7 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
         mode: split.mode,
         shares: split.shares,
         vpa: upiVpa,
-        ownerName,
+        ownerName: ownerParam,
       }),
     )
   }
@@ -263,7 +262,7 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
               status: 'pending' as const,
             })),
       vpa: upiVpa,
-      ownerName,
+      ownerName: ownerParam,
     })
     void navigator.clipboard?.writeText(text).then(() => {
       setCopied(true)
@@ -280,14 +279,14 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
         : `${rupees(-balance.remainingPaise, true)} over`
 
   return (
-    <div className="flex flex-col text-sm">
-      <div className="space-y-4 px-4 py-4">
+    <div className="flex min-h-[70dvh] flex-col text-sm">
+      <div className="flex-1 space-y-5 px-4 py-4">
         <div className="flex items-center justify-between gap-2">
           <button type="button" onClick={onBack} className="min-h-10 text-sm font-medium text-accent">
             ← Back
           </button>
           <span
-            className={`rounded-full border px-2.5 py-1 text-xs font-medium tabular-nums ${
+            className={`rounded-full border px-3 py-1 text-xs font-semibold tabular-nums ${
               balance.remainingPaise < 0
                 ? 'border-danger/40 bg-danger/10 text-danger'
                 : 'border-line bg-bg text-muted'
@@ -297,7 +296,8 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
           </span>
         </div>
 
-        <div className="flex items-baseline justify-between gap-3 rounded-xl border border-line bg-bg px-3.5 py-3">
+        {/* Hero title + bold total card */}
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-line bg-bg px-4 py-4">
           {editing ? (
             <input
               maxLength={80}
@@ -305,19 +305,22 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
               onChange={(e) => setTitleDraft(e.target.value)}
               aria-label="Split title"
               placeholder="Dinner, Cab, Trip..."
-              className="min-w-0 flex-1 bg-transparent text-base font-semibold text-ink outline-none"
+              className="min-w-0 flex-1 bg-transparent text-lg font-semibold text-ink outline-none"
             />
           ) : (
-            <span className="min-w-0 flex-1 truncate text-base font-semibold">{defaultTitle}</span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-lg font-semibold">{defaultTitle}</p>
+              <p className="mt-0.5 text-xs text-muted">{dayLabel(txn.time_utc)}</p>
+            </div>
           )}
-          <span className="shrink-0 text-lg font-bold tabular-nums">{rupees(txn.amount_paise, true)}</span>
+          <span className="shrink-0 text-xl font-bold tabular-nums">{rupees(txn.amount_paise, true)}</span>
         </div>
 
         {!upiVpa && (
-          <div className="rounded-xl border border-line bg-bg p-3">
+          <div className="rounded-2xl border border-line bg-bg p-3.5">
             <p className="text-xs font-medium">Add your UPI ID for 1-tap settle links</p>
             <form
-              className="mt-2 flex gap-2"
+              className="mt-2.5 flex gap-2"
               onSubmit={(e) => {
                 e.preventDefault()
                 if (!isValidVpa(vpaDraft)) return
@@ -340,38 +343,40 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
         )}
 
         {split && !editing && (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between rounded-xl border border-line bg-bg px-3.5 py-2.5">
-              <div className="flex items-center gap-2.5">
-                <Avatar name={ownerName || 'You'} />
+          <div className="space-y-3.5">
+            <div className="flex min-h-[60px] items-center justify-between rounded-2xl border border-line bg-bg px-4 py-3">
+              <div className="flex items-center gap-3">
+                <Avatar name={ownerDisplayName} size="lg" />
                 <div>
-                  <p className="font-medium">You</p>
-                  <p className="text-xs text-positive">Paid bill</p>
+                  <p className="text-base font-medium">{ownerDisplayName}</p>
+                  <p className="text-xs text-positive">Paid the bill</p>
                 </div>
               </div>
-              <span className="font-semibold tabular-nums">{rupees(split.owner_share_paise, true)}</span>
+              <span className="text-base font-semibold tabular-nums">{rupees(split.owner_share_paise, true)}</span>
             </div>
 
-            <ul className="space-y-2">
+            <ul className="space-y-2.5">
               {split.shares.map((sh) => {
                 const settled = sh.status === 'settled'
                 const isPicking = settlingShareId === sh.id
                 const candidates = isPicking && snap ? matchingCredits(snap.transactions, txn, sh) : []
                 return (
-                  <li key={sh.id} className="rounded-xl border border-line bg-bg p-3">
-                    <div className="flex items-center justify-between gap-2.5">
-                      <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                        <Avatar name={sh.participant_name} />
+                  <li key={sh.id} className="rounded-2xl border border-line bg-bg p-4">
+                    <div className="flex min-h-[44px] items-center justify-between gap-3">
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
+                        <Avatar name={sh.participant_name} size="lg" />
                         <div className="min-w-0">
-                          <p className="truncate font-medium">{sh.participant_name}</p>
+                          <p className="truncate text-base font-medium">{sh.participant_name}</p>
                           <p className={`text-xs ${settled ? 'font-medium text-positive' : 'text-muted'}`}>
                             {settled ? 'Settled ✅' : sh.status === 'partial' ? `${rupees(sh.pending_paise, true)} left` : 'Pending'}
                           </p>
                         </div>
                       </div>
-                      <Money paise={sh.share_paise} exact />
+                      <span className="text-base font-semibold">
+                        <Money paise={sh.share_paise} exact />
+                      </span>
                     </div>
-                    <div className="mt-2.5 flex flex-wrap justify-end gap-1.5">
+                    <div className="mt-3 flex flex-wrap justify-end gap-2">
                       {!settled ? (
                         <>
                           <button
@@ -384,17 +389,17 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
                                   friendName: sh.participant_name,
                                   pendingPaise: sh.pending_paise,
                                   vpa: upiVpa,
-                                  ownerName,
+                                  ownerName: ownerParam,
                                 }),
                               )
                             }
                           >
-                            <WhatsAppIcon className="size-3.5" />
+                            <WhatsAppIcon className="size-4" />
                             <span>DM</span>
                           </button>
                           <button
                             type="button"
-                            className="min-h-9 rounded-full bg-accent px-3.5 text-xs font-medium text-on-accent"
+                            className="min-h-9 rounded-full bg-accent px-4 text-xs font-semibold text-on-accent"
                             onClick={() => setSettlingShareId(isPicking ? null : sh.id)}
                           >
                             {isPicking ? 'Close' : 'Settle'}
@@ -406,12 +411,12 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
                           className={PILL}
                           onClick={() => void enqueue(actions.unsettleShare(split.id, sh.id, txn.id, sh.participant_name))}
                         >
-                          Mark unpaid
+                          Undo settle
                         </button>
                       )}
                     </div>
                     {isPicking && (
-                      <div className="mt-2.5 space-y-1.5 border-t border-line pt-2.5">
+                      <div className="mt-3 space-y-2 border-t border-line pt-3">
                         <p className="text-xs text-muted">Link an incoming payment or settle in cash:</p>
                         {candidates.map((c) => (
                           <button
@@ -421,7 +426,7 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
                               void enqueue(actions.settleShare(split.id, sh.id, txn.id, sh.participant_name, { settled_txn_id: c.id }))
                               setSettlingShareId(null)
                             }}
-                            className="flex min-h-10 w-full items-center justify-between gap-2 rounded-lg border border-line bg-surface px-3 py-1.5 text-left text-xs active:bg-press"
+                            className="flex min-h-11 w-full items-center justify-between gap-2 rounded-xl border border-line bg-surface px-3.5 py-2 text-left text-xs active:bg-press"
                           >
                             <span className="truncate">
                               {nameOf(c)} · {dayLabel(c.time_utc)}
@@ -448,25 +453,40 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <div className="flex gap-2">
                 <button type="button" className={PILL} onClick={copySummary}>{copied ? 'Copied!' : 'Copy text'}</button>
-                <button type="button" className={PILL} onClick={() => setEditing(true)}>Edit</button>
+                <button type="button" className={PILL} onClick={() => setEditing(true)}>Edit split</button>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  void enqueue(actions.deleteSplit(txn.id, nameOf(txn)))
-                  onBack()
-                }}
-                className="min-h-9 px-1 text-xs font-medium text-danger"
-              >
-                Remove split
-              </button>
+              {!confirmDelete ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className="min-h-9 rounded-full border border-danger/35 px-3.5 text-xs font-medium text-danger active:bg-danger/10"
+                >
+                  Delete split
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void enqueue(actions.deleteSplit(txn.id, nameOf(txn)))
+                      onBack()
+                    }}
+                    className="min-h-9 rounded-full bg-danger px-3.5 text-xs font-semibold text-white"
+                  >
+                    Confirm delete
+                  </button>
+                  <button type="button" className={PILL} onClick={() => setConfirmDelete(false)}>
+                    Cancel
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
 
         {editing && (
-          <div className="space-y-3.5">
-            <div className="grid grid-cols-3 gap-1 rounded-xl border border-line bg-bg p-1" role="group" aria-label="Split mode">
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-line bg-bg p-1.5" role="group" aria-label="Split mode">
               {(
                 [
                   ['equal', 'Equal'],
@@ -482,7 +502,7 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
                     if (m === 'equal') unlockAll()
                     else setMode(m)
                   }}
-                  className={`min-h-9 rounded-lg text-xs font-semibold transition ${mode === m ? 'bg-surface text-ink shadow-xs' : 'text-muted'}`}
+                  className={`min-h-11 rounded-xl text-xs font-semibold transition ${mode === m ? 'bg-surface text-ink shadow-xs' : 'text-muted'}`}
                 >
                   {label}
                 </button>
@@ -490,30 +510,30 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
             </div>
 
             {mode === 'equal' && (
-              <div className="flex items-center justify-between rounded-xl border border-line bg-bg px-3.5 py-2.5">
+              <div className="flex min-h-[60px] items-center justify-between rounded-2xl border border-line bg-bg px-4 py-3">
                 <div>
-                  <p className="font-medium">Split {headcount} ways</p>
+                  <p className="text-base font-medium">Split {headcount} ways</p>
                   <p className="text-xs text-muted tabular-nums">
-                    You + {friends.length} {friends.length === 1 ? 'friend' : 'friends'}
+                    {ownerDisplayName} + {friends.length} {friends.length === 1 ? 'friend' : 'friends'}
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2.5">
                   <button
                     type="button"
                     aria-label="Fewer people"
                     onClick={() => setHeadcount(headcount - 1)}
                     disabled={headcount <= 2}
-                    className="flex size-9 items-center justify-center rounded-full border border-line bg-surface text-base disabled:opacity-40"
+                    className="flex size-10 items-center justify-center rounded-full border border-line bg-surface text-lg disabled:opacity-40"
                   >
                     −
                   </button>
-                  <span className="w-6 text-center font-semibold tabular-nums">{headcount}</span>
+                  <span className="w-7 text-center text-base font-semibold tabular-nums">{headcount}</span>
                   <button
                     type="button"
                     aria-label="More people"
                     onClick={() => setHeadcount(headcount + 1)}
                     disabled={headcount >= 20}
-                    className="flex size-9 items-center justify-center rounded-full border border-line bg-surface text-base disabled:opacity-40"
+                    className="flex size-10 items-center justify-center rounded-full border border-line bg-surface text-lg disabled:opacity-40"
                   >
                     +
                   </button>
@@ -523,14 +543,14 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
 
             {suggestions.length > 0 && (
               <div>
-                <p className="mb-1.5 text-xs text-muted">Suggested people</p>
-                <div className="flex gap-1.5 overflow-x-auto pb-1">
+                <p className="mb-2 text-xs font-medium text-muted">Suggested people</p>
+                <div className="flex gap-2 overflow-x-auto pb-1">
                   {suggestions.map((s) => (
                     <button
                       key={`${s.key ?? 'n'}:${s.name}`}
                       type="button"
                       onClick={() => addFriend(s.name, s.key)}
-                      className="flex min-h-9 shrink-0 items-center gap-1.5 rounded-full border border-line bg-bg py-1 pr-3 pl-1.5 text-xs font-medium text-ink active:bg-press"
+                      className="flex min-h-10 shrink-0 items-center gap-2 rounded-full border border-line bg-bg py-1.5 pr-3.5 pl-2 text-xs font-medium text-ink active:bg-press"
                     >
                       <Avatar name={s.name} size="sm" />
                       <span>{s.name}</span>
@@ -540,7 +560,7 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
               </div>
             )}
 
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <p className="text-xs font-medium text-muted">Participants ({headcount})</p>
                 {(ownerLocked || friends.some((f) => f.locked)) && (
@@ -550,11 +570,11 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
                 )}
               </div>
 
-              <div className="flex items-center gap-2.5 rounded-xl border border-line bg-bg px-3 py-2">
-                <Avatar name={ownerName || 'You'} />
+              <div className="flex min-h-[56px] items-center gap-3 rounded-2xl border border-line bg-bg px-3.5 py-2.5">
+                <Avatar name={ownerDisplayName} />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate font-medium">You</p>
-                  <p className="text-[0.6875rem] text-muted">{ownerLocked ? 'Locked share' : 'Auto-balanced'}</p>
+                  <p className="truncate text-base font-medium">{ownerDisplayName}</p>
+                  <p className="text-xs text-muted">{ownerLocked ? 'Locked share' : 'Auto-balanced'}</p>
                 </div>
                 <input
                   inputMode="decimal"
@@ -567,12 +587,12 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
                     setOwnerPaise(parsePaise(v) ?? 0)
                     if (mode === 'equal' && v.trim() !== '') setMode('exact')
                   }}
-                  className="min-h-9 w-24 rounded-lg border border-line bg-surface px-2.5 text-right text-sm font-medium tabular-nums"
+                  className="min-h-11 w-28 rounded-xl border border-line bg-surface px-3 text-right text-base font-semibold tabular-nums"
                 />
               </div>
 
               {friends.map((f, idx) => (
-                <div key={f.id} className="flex items-center gap-2.5 rounded-xl border border-line bg-bg px-3 py-2">
+                <div key={f.id} className="flex min-h-[56px] items-center gap-3 rounded-2xl border border-line bg-bg px-3.5 py-2.5">
                   <Avatar name={f.name || `F${idx + 1}`} />
                   <input
                     value={f.name}
@@ -582,7 +602,7 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
                       )
                     }
                     placeholder={`Friend ${idx + 1}`}
-                    className="min-h-9 min-w-0 flex-1 bg-transparent text-sm font-medium text-ink outline-none"
+                    className="min-h-11 min-w-0 flex-1 bg-transparent text-base font-medium text-ink outline-none"
                   />
                   <input
                     inputMode="decimal"
@@ -590,7 +610,7 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
                     value={f.locked || mode === 'itemized' ? f.amountText : formatUpiAmount(balance.friendPaise[idx] ?? 0)}
                     onChange={(e) => editFriendAmount(f.id, e.target.value)}
                     placeholder="0"
-                    className={`min-h-9 w-24 rounded-lg border px-2.5 text-right text-sm font-medium tabular-nums ${
+                    className={`min-h-11 w-28 rounded-xl border px-3 text-right text-base font-semibold tabular-nums ${
                       f.locked ? 'border-accent bg-surface' : 'border-line bg-surface'
                     }`}
                   />
@@ -599,7 +619,7 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
                       type="button"
                       aria-label="Remove friend"
                       onClick={() => setFriends((prev) => prev.filter((row) => row.id !== f.id))}
-                      className="flex size-8 shrink-0 items-center justify-center rounded-lg text-xs text-muted"
+                      className="flex size-9 shrink-0 items-center justify-center rounded-xl text-sm text-muted active:bg-press"
                     >
                       ✕
                     </button>
@@ -631,31 +651,53 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
               Spent stays {rupees(txn.amount_paise, true)}. Linked friend paybacks lower your Net once settled.
             </p>
             {split && (
-              <button type="button" onClick={() => setEditing(false)} className="min-h-9 text-xs text-muted">
-                Cancel editing
-              </button>
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <button type="button" onClick={() => setEditing(false)} className="min-h-10 text-xs font-medium text-muted">
+                  Cancel editing
+                </button>
+                {!confirmDelete ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(true)}
+                    className="min-h-9 rounded-full border border-danger/35 px-3.5 text-xs font-medium text-danger"
+                  >
+                    Delete split
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void enqueue(actions.deleteSplit(txn.id, nameOf(txn)))
+                      onBack()
+                    }}
+                    className="min-h-9 rounded-full bg-danger px-3.5 text-xs font-semibold text-white"
+                  >
+                    Confirm delete
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}
       </div>
 
-      <div className="sticky bottom-0 border-t border-line bg-surface px-4 py-3">
+      <div className="sticky bottom-0 border-t border-line bg-surface px-4 py-3.5">
         {split && !editing ? (
           <Button kind="primary" className="w-full" onClick={shareExistingGroup}>
             <span className="inline-flex items-center justify-center gap-2">
-              <WhatsAppIcon />
+              <WhatsAppIcon className="size-4" />
               <span>Share on WhatsApp</span>
             </span>
           </Button>
         ) : (
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-2.5">
             <Button disabled={!canSave} onClick={() => saveSplit(false)}>
               Save Split
             </Button>
             <Button kind="primary" disabled={!canSave} onClick={() => saveSplit(true)}>
-              <span className="inline-flex items-center justify-center gap-1.5">
-                <WhatsAppIcon />
-                <span>WhatsApp</span>
+              <span className="inline-flex items-center justify-center gap-2">
+                <WhatsAppIcon className="size-4" />
+                <span>Share on WA</span>
               </span>
             </Button>
           </div>
@@ -665,74 +707,220 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
   )
 }
 
-/** Banner for Home > People ledger showing total owed across all pending splits with 1-tap DM/Settle. */
+interface UndoToastState {
+  splitId: number
+  shareId: number
+  txnId: number
+  friendName: string
+  amountPaise: number
+}
+
+/** Full split manager in Home > People: tap any row to Edit split, 5s Undo toast on Settle,
+ *  and collapsible "Recently settled" list with Edit + Undo (D-178). */
 export function OwedSplitsBanner({ snapshot }: { snapshot: Snapshot }) {
   const { ops } = useOutbox()
+  const { open } = useNav()
   const splits = snapshot.splits ?? []
   const upiVpa = currentUpiVpa(snapshot.profile?.settings?.upi_vpa, ops)
-  const ownerName = snapshot.profile?.names?.[0] ?? null
+  const ownerDisplayName = formatOwnerDisplayName(snapshot.profile?.names)
+  const ownerParam = ownerDisplayName === 'Me' ? null : ownerDisplayName
+
+  const [showSettled, setShowSettled] = useState(false)
+  const [undoToast, setUndoToast] = useState<UndoToastState | null>(null)
+  const timerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    }
+  }, [])
+
+  // Optimistic local state from pending outbox settle/unsettle ops so shares move immediately.
+  const optimisticStatus = (spId: number, sh: SplitShare): 'pending' | 'partial' | 'settled' => {
+    const match = ops
+      .filter((o) => o.state !== 'failed' && o.path === `/splits/${spId}/shares/${sh.id}/settle`)
+      .at(-1)
+    if (!match) return sh.status
+    return match.method === 'PUT' ? 'settled' : 'pending'
+  }
+
   const pendingRows = splits.flatMap((sp) => {
     const txn = snapshot.transactions.find((t) => t.id === sp.transaction_id)
     const label = cleanSplitTitle(sp.note, txn ? nameOf(txn) : null)
     return sp.shares
-      .filter((sh) => sh.status !== 'settled' && sh.pending_paise > 0)
+      .filter((sh) => {
+        const st = optimisticStatus(sp.id, sh)
+        return st !== 'settled' && (sh.pending_paise > 0 || st === 'pending')
+      })
+      .map((sh) => ({ sp, sh, label, displayPaise: sh.pending_paise > 0 ? sh.pending_paise : sh.share_paise }))
+  })
+
+  const settledRows = splits.flatMap((sp) => {
+    const txn = snapshot.transactions.find((t) => t.id === sp.transaction_id)
+    const label = cleanSplitTitle(sp.note, txn ? nameOf(txn) : null)
+    return sp.shares
+      .filter((sh) => optimisticStatus(sp.id, sh) === 'settled')
       .map((sh) => ({ sp, sh, label }))
   })
-  const totalOwed = pendingRows.reduce((sum, r) => sum + r.sh.pending_paise, 0)
-  if (!pendingRows.length) return null
+
+  const totalOwed = pendingRows.reduce((sum, r) => sum + r.displayPaise, 0)
+  if (!pendingRows.length && !settledRows.length) return null
+
+  const openEditSplit = (txnId: number) => {
+    requestSplitOpen(txnId)
+    open({ txn: txnId })
+  }
+
+  const settleWithUndo = (sp: Split, sh: SplitShare, amountPaise: number) => {
+    void enqueue(actions.settleShare(sp.id, sh.id, sp.transaction_id, sh.participant_name))
+    setUndoToast({
+      splitId: sp.id,
+      shareId: sh.id,
+      txnId: sp.transaction_id,
+      friendName: sh.participant_name,
+      amountPaise,
+    })
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    timerRef.current = window.setTimeout(() => setUndoToast(null), 5000)
+  }
+
+  const undoSettle = () => {
+    if (!undoToast) return
+    void enqueue(actions.unsettleShare(undoToast.splitId, undoToast.shareId, undoToast.txnId, undoToast.friendName))
+    setUndoToast(null)
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+  }
+
   return (
-    <div className="mx-4 mt-3 rounded-xl border border-line bg-surface p-3.5">
-      <div className="flex items-baseline justify-between gap-2">
-        <div>
-          <p className="text-xs font-semibold tracking-wide text-muted uppercase">Owed to you (splits)</p>
-          <p className="mt-0.5 text-xs text-muted">
-            {pendingRows.length} {pendingRows.length === 1 ? 'share' : 'shares'} pending
-          </p>
+    <div className="mx-4 mt-3 space-y-2.5">
+      <div className="rounded-2xl border border-line bg-surface p-4">
+        <div className="flex items-baseline justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold tracking-wide text-muted uppercase">Owed to you (splits)</p>
+            <p className="mt-0.5 text-xs text-muted">
+              {pendingRows.length > 0
+                ? `${pendingRows.length} ${pendingRows.length === 1 ? 'share' : 'shares'} pending · tap a row to edit`
+                : 'All splits settled'}
+            </p>
+          </div>
+          <span className="text-lg font-bold text-positive tabular-nums">{rupees(totalOwed, true)}</span>
         </div>
-        <span className="text-lg font-semibold text-positive tabular-nums">{rupees(totalOwed, true)}</span>
+
+        {pendingRows.length > 0 && (
+          <ul className="mt-3 divide-y divide-line border-t border-line">
+            {pendingRows.map(({ sp, sh, label, displayPaise }) => (
+              <li key={`${sp.id}:${sh.id}`} className="flex min-h-[56px] items-center justify-between gap-2 py-2.5 text-sm">
+                <button
+                  type="button"
+                  onClick={() => openEditSplit(sp.transaction_id)}
+                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left active:opacity-75"
+                >
+                  <Avatar name={sh.participant_name} size="md" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-medium">{sh.participant_name}</p>
+                    <p className="truncate text-xs text-muted">
+                      {label} · <span className="font-medium text-ink tabular-nums">{rupees(displayPaise, true)}</span>
+                    </p>
+                  </div>
+                </button>
+                <div className="flex shrink-0 gap-1.5">
+                  <button
+                    type="button"
+                    className={`inline-flex items-center gap-1.5 ${PILL}`}
+                    onClick={() =>
+                      openWhatsApp(
+                        buildFriendNudgeText({
+                          title: label,
+                          friendName: sh.participant_name,
+                          pendingPaise: displayPaise,
+                          vpa: upiVpa,
+                          ownerName: ownerParam,
+                        }),
+                      )
+                    }
+                  >
+                    <WhatsAppIcon className="size-4" />
+                    <span>DM</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="min-h-9 rounded-full bg-accent px-3.5 text-xs font-semibold text-on-accent"
+                    onClick={() => settleWithUndo(sp, sh, displayPaise)}
+                  >
+                    Settle
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {undoToast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-accent/35 bg-accent/10 px-3.5 py-2.5 text-xs"
+          >
+            <span className="truncate font-medium">
+              Settled {undoToast.friendName} ({rupees(undoToast.amountPaise, true)})
+            </span>
+            <button
+              type="button"
+              onClick={undoSettle}
+              className="min-h-8 shrink-0 rounded-full bg-accent px-3 font-semibold text-on-accent"
+            >
+              Undo
+            </button>
+          </div>
+        )}
+
+        {settledRows.length > 0 && (
+          <div className="mt-3 border-t border-line pt-2.5">
+            <button
+              type="button"
+              aria-expanded={showSettled}
+              onClick={() => setShowSettled((v) => !v)}
+              className="flex min-h-9 w-full items-center justify-between text-xs font-medium text-muted"
+            >
+              <span>Recently settled ({settledRows.length})</span>
+              <span>{showSettled ? 'Hide ▴' : 'Show ▾'}</span>
+            </button>
+            {showSettled && (
+              <ul className="mt-2 divide-y divide-line">
+                {settledRows.slice(0, 12).map(({ sp, sh, label }) => (
+                  <li key={`settled:${sp.id}:${sh.id}`} className="flex min-h-[50px] items-center justify-between gap-2 py-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => openEditSplit(sp.transaction_id)}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left active:opacity-75"
+                    >
+                      <Avatar name={sh.participant_name} size="sm" />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-medium text-muted">{sh.participant_name} ✅</p>
+                        <p className="truncate text-xs text-muted">
+                          {label} · {rupees(sh.share_paise, true)}
+                        </p>
+                      </div>
+                    </button>
+                    <div className="flex shrink-0 gap-1.5">
+                      <button type="button" className={PILL} onClick={() => openEditSplit(sp.transaction_id)}>
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className={PILL}
+                        onClick={() => void enqueue(actions.unsettleShare(sp.id, sh.id, sp.transaction_id, sh.participant_name))}
+                      >
+                        Undo
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
       </div>
-      <ul className="mt-3 space-y-2 border-t border-line pt-2.5">
-        {pendingRows.slice(0, 6).map(({ sp, sh, label }) => (
-          <li key={sh.id} className="flex items-center justify-between gap-2 text-sm">
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <Avatar name={sh.participant_name} size="sm" />
-              <div className="min-w-0">
-                <p className="truncate font-medium">{sh.participant_name}</p>
-                <p className="truncate text-xs text-muted">
-                  {label} · {rupees(sh.pending_paise, true)}
-                </p>
-              </div>
-            </div>
-            <div className="flex shrink-0 gap-1.5">
-              <button
-                type="button"
-                className={`inline-flex items-center gap-1 ${PILL}`}
-                onClick={() =>
-                  openWhatsApp(
-                    buildFriendNudgeText({
-                      title: label,
-                      friendName: sh.participant_name,
-                      pendingPaise: sh.pending_paise,
-                      vpa: upiVpa,
-                      ownerName,
-                    }),
-                  )
-                }
-              >
-                <WhatsAppIcon className="size-3.5" />
-                <span>DM</span>
-              </button>
-              <button
-                type="button"
-                className="min-h-9 rounded-full bg-accent px-3 text-xs font-medium text-on-accent"
-                onClick={() => void enqueue(actions.settleShare(sp.id, sh.id, sp.transaction_id, sh.participant_name))}
-              >
-                Settle
-              </button>
-            </div>
-          </li>
-        ))}
-      </ul>
     </div>
   )
 }
@@ -748,9 +936,11 @@ export function PersonSplitsSection({
   snapshot: Snapshot
 }) {
   const { ops } = useOutbox()
+  const { open } = useNav()
   const splits = snapshot.splits ?? []
   const upiVpa = currentUpiVpa(snapshot.profile?.settings?.upi_vpa, ops)
-  const ownerName = snapshot.profile?.names?.[0] ?? null
+  const ownerDisplayName = formatOwnerDisplayName(snapshot.profile?.names)
+  const ownerParam = ownerDisplayName === 'Me' ? null : ownerDisplayName
   const lower = personName.trim().toLowerCase()
   const mine = splits.flatMap((sp) => {
     const txn = snapshot.transactions.find((t) => t.id === sp.transaction_id)
@@ -767,17 +957,24 @@ export function PersonSplitsSection({
   if (!mine.length) return null
   const owed = mine.reduce((sum, r) => sum + r.sh.pending_paise, 0)
   return (
-    <div className="mx-4 mt-3 rounded-xl border border-line bg-bg p-3">
+    <div className="mx-4 mt-3 rounded-2xl border border-line bg-bg p-3.5">
       <div className="flex items-baseline justify-between gap-2">
         <span className="text-xs font-semibold tracking-wide text-muted uppercase">Owes you from splits</span>
         <span className="text-sm font-semibold text-positive tabular-nums">{rupees(owed, true)}</span>
       </div>
-      <ul className="mt-2 space-y-2">
+      <ul className="mt-2.5 space-y-2">
         {mine.map(({ sp, sh, label }) => (
           <li key={sh.id} className="flex items-center justify-between gap-2 text-xs">
-            <span className="min-w-0 flex-1 truncate">
+            <button
+              type="button"
+              onClick={() => {
+                requestSplitOpen(sp.transaction_id)
+                open({ person: null, txn: sp.transaction_id })
+              }}
+              className="min-w-0 flex-1 truncate text-left active:opacity-75"
+            >
               {label} · <span className="font-medium tabular-nums">{rupees(sh.pending_paise, true)}</span>
-            </span>
+            </button>
             <div className="flex shrink-0 gap-1.5">
               <button
                 type="button"
@@ -789,17 +986,17 @@ export function PersonSplitsSection({
                       friendName: sh.participant_name,
                       pendingPaise: sh.pending_paise,
                       vpa: upiVpa,
-                      ownerName,
+                      ownerName: ownerParam,
                     }),
                   )
                 }
               >
-                <WhatsAppIcon className="size-3.5" />
+                <WhatsAppIcon className="size-4" />
                 <span>DM</span>
               </button>
               <button
                 type="button"
-                className="min-h-9 rounded-full bg-accent px-3 text-xs font-medium text-on-accent"
+                className="min-h-9 rounded-full bg-accent px-3 text-xs font-semibold text-on-accent"
                 onClick={() => void enqueue(actions.settleShare(sp.id, sh.id, sp.transaction_id, sh.participant_name))}
               >
                 Settle

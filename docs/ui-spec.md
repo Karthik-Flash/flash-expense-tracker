@@ -638,3 +638,12 @@ client on purpose:
   - Segmented `Equal | Exact ₹ | Itemized` modes with initials avatars, per-person locked-amount exact-paise rebalancing, sticky bottom Save + WhatsApp share bar, and crisp WhatsApp group/DM cards (`•`, `✅`, `/pay` link, optional `UPI ID:`).
 - **On-Device Instant Category & Suggested Chip (`Notify.kt`, `QuickCategoriseActivity.kt`):**
   - Instant offline debit alerts display high/medium-confidence categories from `CategoryEngine.kt` (`categorise-2.0.0`) when not yet in `merchant_cache`, and `QuickCategoriseActivity` highlights the #1 `suggested` chip (`★`) on low-confidence/conflicting merchants without forcing an unverified category.
+
+## UpgradePhase 4 Flows (D-177, D-178, D-179, D-180)
+
+- **Full-Width `QuickCategoriseActivity` Bottom Sheet (D-177):** Configures its Dialog window after `setContentView()` (`MATCH_PARENT` width, `Gravity.BOTTOM`, `0.55f` dim, navigation-bar insets) with 2-column horizontal chip rows and full-width `"Always for [Payee]"` toggle.
+- **Spacious Splitwise-Style Split & People Split Manager (D-178):** `SplitView` opens in a tall sheet (`max-h-[94dvh]`) with the user's real profile name (`formatOwnerDisplayName`), crisp single-path `WhatsAppIcon`, `min-h-[56px]` rows, and inline-confirmed `Delete split`. In `Splits & People`, tapping any split row opens **`Edit split`** directly, **Settle** shows a 5-second **Undo** toast, and a collapsible **`Recently settled (N)`** section preserves 1-tap `Edit` and `Undo`.
+- **Bills & Warranties Pro Hub (`?bills`, `Bills.tsx`, `AddTxn.tsx`, `Transactions.tsx`, `Todo.tsx`):**
+  - Live Left Drawer entry with expiring-soon pill; `Expiring` | `Warranties` | `All` tabs with countdown badges (`Return ends in 3d`, `Warranty · 11 mo left`) and full-screen signed-URL receipt viewer.
+  - **`Scan receipt`** (on-device ML Kit OCR via Camera/Gallery on Android, compressed file picker on web) prefills amount, merchant, date, and return/warranty deadlines in `+ Add`, and **`Attach bill / warranty`** presets (`7d/10d/30d return`, `6m/1y/2y warranty`) live inside `TxnSheet`.
+  - Expiring return windows (`<= 3d`) and warranties (`<= 14d`) appear as dismissible cards in `To-do`, backed by offline local Android `WorkManager` notifications (`<= 2d` return, `<= 7d` warranty).

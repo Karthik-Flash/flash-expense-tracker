@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.OnBackPressedCallback
+import app.flashexpense.android.parser.CachedReminder
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.PermissionState
@@ -313,6 +314,30 @@ class FlashSmsPlugin : Plugin() {
         val opened = start(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) ||
             start(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
         call.resolve(JSObject().put("opened", opened))
+    }
+
+    @PluginMethod
+    fun syncAttachmentReminders(call: PluginCall) {
+        val raw = call.getArray("items") ?: JSArray()
+        val list = ArrayList<CachedReminder>(raw.length())
+        for (i in 0 until raw.length()) {
+            val obj = raw.optJSONObject(i) ?: continue
+            val id = obj.optLong("id", -1L)
+            if (id <= 0L) continue
+            list.add(
+                CachedReminder(
+                    attachmentId = id,
+                    label = obj.optString("label", "Receipt"),
+                    merchant = obj.optString("merchant", ""),
+                    returnUntilDate = obj.optString("return_until_date", "").takeIf { it.isNotBlank() && it != "null" },
+                    warrantyUntilDate = obj.optString("warranty_until_date", "").takeIf { it.isNotBlank() && it != "null" },
+                ),
+            )
+        }
+        val queue = SmsQueue(context)
+        queue.replaceAttachmentReminders(list)
+        Notify.postExpiryReminders(context, queue)
+        call.resolve(JSObject().put("count", list.size))
     }
 
     @PluginMethod

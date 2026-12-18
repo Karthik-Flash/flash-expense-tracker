@@ -139,6 +139,24 @@ export class HttpApi implements Api {
     return { code: answer.code }
   }
 
+  async attachmentUrl(attachmentId: number): Promise<{ url: string; mime_type: string | null }> {
+    const response = await this.request('GET', `/attachments/${attachmentId}/url`, { signal: AbortSignal.timeout(30_000) })
+    const answer = (await response.json().catch(() => null)) as { url?: unknown; mime_type?: string | null } | null
+    if (typeof answer?.url !== 'string') throw new ApiError(502, errorText(502, null))
+    return { url: answer.url, mime_type: answer.mime_type ?? null }
+  }
+
+  async createManualTxnNow(body: Record<string, unknown>, opId: string): Promise<{ id: number }> {
+    const response = await this.request('POST', '/transactions', {
+      headers: { [HEADER.contentType]: 'application/json', [HEADER.idempotencyKey]: opId },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000),
+    })
+    const answer = (await response.json().catch(() => null)) as { result?: { id?: unknown } } | null
+    if (typeof answer?.result?.id !== 'number') throw new ApiError(502, errorText(502, null))
+    return { id: answer.result.id }
+  }
+
   /** Not through request(): a 409 here is an answer to show, not a lost session. */
   async deleteAccount(): Promise<SendAnswer> {
     const token = await this.token().catch(() => null)

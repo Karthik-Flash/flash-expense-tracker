@@ -45,6 +45,16 @@ export interface FlashSms {
   notificationAccessStatus?(): Promise<{ enabled: boolean; connected: boolean }>
   openNotificationAccess?(): Promise<{ opened: boolean }>
   requestListenerRebind?(): Promise<{ requested: boolean; enabled: boolean; connected: boolean }>
+  /** UpgradePhase 4: sync local return/warranty dates for offline WorkManager reminders. */
+  syncAttachmentReminders?(options: {
+    items: {
+      id: number
+      label: string
+      merchant: string
+      return_until_date: string | null
+      warranty_until_date: string | null
+    }[]
+  }): Promise<{ count: number }>
   addListener(event: 'uploaded', listener: (e: { stored: number }) => void): Promise<PluginListenerHandle>
   addListener(event: 'open', listener: (e: OpenAt) => void): Promise<PluginListenerHandle>
   addListener(event: 'back', listener: () => void): Promise<PluginListenerHandle>
@@ -212,6 +222,19 @@ export async function syncMerchantCacheFromSnapshot(snapshot: Snapshot): Promise
   const entries = [...map.values()].slice(0, 500)
   const categories = (snapshot.categories ?? []).map((c) => ({ slug: c.slug, name: c.name }))
   await plugin.syncMerchantCache({ entries, categories }).catch(() => {})
+  if (plugin.syncAttachmentReminders) {
+    const txnNames = new Map(snapshot.transactions.map((t) => [t.id, t.display_name ?? 'Payment']))
+    const items = (snapshot.attachments ?? [])
+      .filter((a) => a.return_until_date || a.warranty_until_date)
+      .map((a) => ({
+        id: a.id,
+        label: a.label,
+        merchant: a.merchant_note || txnNames.get(a.transaction_id) || a.label,
+        return_until_date: a.return_until_date,
+        warranty_until_date: a.warranty_until_date,
+      }))
+    await plugin.syncAttachmentReminders({ items }).catch(() => {})
+  }
 }
 
 export async function notificationAccessStatus(): Promise<{ enabled: boolean; connected: boolean }> {

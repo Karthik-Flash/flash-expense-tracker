@@ -1455,3 +1455,159 @@ def test_stage2_asymmetry_blocks_live_notification_matching_older_sms(
         assert hdfc_later.counterparty_raw == "TEST PERSON GAMMA *0008@ybl"
         assert gpay_later.utr_norm is None
         assert gpay_later.counterparty_raw == "TEST PERSON GAMMA"
+
+
+def test_paid_back_quick_action_persists_across_recompute_and_merges(
+    client, db_engine, token
+) -> None:
+    """D-177 P0: One-tap Paid back via /ingest/actions, inline /ingest/transactions, and
+    cross-source merged hashes MUST persist as role='payback' across full recompute() and in
+    GET /api/v1/sync/snapshot — even when the sender is marked as income or has no prior debit."""
+    import uuid
+
+    from app.models import Party, PartyText, TxnDerived
+    from app.pipeline.recompute import recompute
+    from tests.apiclient import get
+
+    # Pre-mark TEST INCOME SENDER as an income party to prove per-credit payback_yes beats it.
+    h1 = "f1" + "0" * 62
+    t1 = WHEN + timedelta(days=20)
+    ev1 = _event(
+        h1,
+        source="notification",
+        bank="GPAY",
+        direction="credit",
+        amount_paise=50000,
+        account_last4=None,
+        counterparty="TEST INCOME SENDER",
+        reference=None,
+        utr_norm=None,
+        when=t1,
+        received_at=t1,
+        time_inferred=False,
+    )
+    # 0) Out-of-order /ingest/actions BEFORE event arrives returns 404 without poisoning op_id!
+    op_retry = str(uuid.uuid4())
+    early = client.post(
+        "/api/v1/ingest/actions",
+        headers={"Authorization": f"Bearer {token}", "Idempotency-Key": op_retry},
+        json={"client_event_hash": h1, "action": "payback_yes"},
+    )
+    assert early.status_code == 404
+
+    # 1) Notification ingested, sender marked as income party, then payback_yes sent via
+    #    /ingest/actions using the SAME op_retry key -> MUST succeed 200 and beat income!
+    r_up1 = _upload_events(client, token, ev1)
+    assert r_up1.status_code == 200 and r_up1.json()["counts"]["stored"] == 1
+    txn1_id = r_up1.json()["new_transactions"][0]["id"]
+
+    with sessionmaker(db_engine)() as s:
+        owner_id = s.scalar(select(Transaction.owner_id).where(Transaction.id == txn1_id))
+        party = Party(
+            owner_id=owner_id,
+            label="Test Income Sender",
+            kind="unsure",
+            income_label="Allowance",
+            source="app",
+        )
+        s.add(party)
+        s.flush()
+        s.add(
+            PartyText(owner_id=owner_id, party_id=party.id, text="TEST INCOME SENDER", source="app")
+        )
+        s.commit()
+        recompute(s, owner_id, trigger="owner")
+        assert s.get(TxnDerived, txn1_id).role == "income"
+
+    r_act1 = client.post(
+        "/api/v1/ingest/actions",
+        headers={"Authorization": f"Bearer {token}", "Idempotency-Key": op_retry},
+        json={"client_event_hash": h1, "action": "payback_yes"},
+    )
+    assert r_act1.status_code == 200
+
+    with sessionmaker(db_engine)() as s:
+        recompute(s, owner_id, trigger="owner")
+        d1 = s.get(TxnDerived, txn1_id)
+        assert d1.role == "payback" and d1.role_basis == "owner"
+
+    # 2) Inline quick_action="payback_yes" on /ingest/transactions + full recompute()
+    h2 = "f2" + "0" * 62
+    t2 = t1 + timedelta(hours=1)
+    ev2 = _event(
+        h2,
+        source="notification",
+        bank="GPAY",
+        direction="credit",
+        amount_paise=75000,
+        account_last4=None,
+        counterparty="TEST FRIEND INLINE",
+        reference=None,
+        utr_norm=None,
+        when=t2,
+        received_at=t2,
+        time_inferred=False,
+        quick_action="payback_yes",
+    )
+    r_up2 = _upload_events(client, token, ev2)
+    assert r_up2.status_code == 200 and r_up2.json()["counts"]["stored"] == 1
+    txn2_id = r_up2.json()["new_transactions"][0]["id"]
+
+    with sessionmaker(db_engine)() as s:
+        recompute(s, owner_id, trigger="owner")
+        d2 = s.get(TxnDerived, txn2_id)
+        assert d2.role == "payback" and d2.role_basis == "owner"
+
+    # 3) Notification updated in-place by SMS merge (Tier 3) + payback_yes on EITHER hash
+    h3_notif = "f3" + "0" * 62
+    h3_sms = "f3" + "1" * 62
+    t3 = t1 + timedelta(hours=2)
+    ev3_notif = _event(
+        h3_notif,
+        source="notification",
+        bank="GPAY",
+        direction="credit",
+        amount_paise=99000,
+        account_last4=None,
+        counterparty="TEST PERSON MERGED",
+        reference=None,
+        utr_norm=None,
+        when=t3,
+        received_at=t3,
+        time_inferred=False,
+    )
+    ev3_sms = _event(
+        h3_sms,
+        source="sms",
+        bank="HDFC",
+        direction="credit",
+        amount_paise=99000,
+        account_last4="0001",
+        counterparty="*0019@ybl",
+        reference="612300009911",
+        utr_norm="612300009911",
+        when=t3 + timedelta(seconds=3),
+        received_at=t3 + timedelta(seconds=3),
+        time_inferred=False,
+    )
+    r_up3n = _upload_events(client, token, ev3_notif)
+    r_up3s = _upload_events(client, token, ev3_sms)
+    assert r_up3n.json()["counts"]["stored"] == 1
+    assert r_up3s.json()["counts"]["merged"] == 1
+    txn3_id = r_up3n.json()["new_transactions"][0]["id"]
+
+    # Action using the notification hash (activeHash when SMS updated alert in-place)
+    r_act3 = client.post(
+        "/api/v1/ingest/actions",
+        headers={"Authorization": f"Bearer {token}", "Idempotency-Key": str(uuid.uuid4())},
+        json={"client_event_hash": h3_notif, "action": "payback_yes"},
+    )
+    assert r_act3.status_code == 200 and r_act3.json()["result"]["transaction_id"] == txn3_id
+
+    # Verify snapshot reflects role="payback" for all 3 transactions after recompute
+    snap = get(client, "/api/v1/sync/snapshot").json()
+    by_id = {t["id"]: t for t in snap["transactions"]}
+    for tid in (txn1_id, txn2_id, txn3_id):
+        assert by_id[tid]["role"] == "payback", tid
+        assert by_id[tid]["role_basis"] == "owner", tid
+        assert snap["profile"]["credit_answers"].get(str(tid)) == "paid_back"

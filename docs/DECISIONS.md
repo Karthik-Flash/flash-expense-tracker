@@ -2476,3 +2476,70 @@ UpgradePhase 3.1 categorisation upgrade (`shared/rules/categorise_v2.json`, `cat
   pre-highlights the #1 likely chip without forcing an unverified category.
 - **100% Python ↔ Kotlin parity:** Verified on every build by both `test_categorise_v2.py` and
   `CategoryEngineTest.kt` against the shared 126-case corpus `backend/tests/fixtures/categorise_v2.json`.
+
+## D-177 P0 fixes: Full-width `QuickCategoriseActivity` bottom sheet and race-safe `Paid back` persistence (2026-12-18)
+
+Two real-device bugs caught on Samsung Galaxy A55 5G:
+- **Collapsed ~60dp `QuickCategoriseActivity` (`styles.xml`, `QuickCategoriseActivity.kt`):**
+  `AppTheme.QuickSheet` inherited `Theme.AppCompat.DayNight.Dialog` and `onCreate()` called
+  `window.setLayout()` *before* `setContentView()`, causing AppCompat to reset the dialog window
+  to `WRAP_CONTENT` and collapse `GridLayout` weighted columns into a narrow strip. Fixed by
+  setting `windowMinWidthMajor/Minor="100%"` in `styles.xml`, configuring the dialog window
+  **after** `setContentView()` (`MATCH_PARENT` width, `WRAP_CONTENT` height, `Gravity.BOTTOM`,
+  transparent background, `0.55f` dim behind, navigation-bar insets via `ViewCompat`), and
+  replacing `GridLayout` with full-width 2-column horizontal `LinearLayout` rows (`QuickSheetLayout`
+  verified in `QuickCategoriseLayoutTest.kt`).
+- **One-tap `Paid back` lost during in-flight upload (`SmsQueue.kt`, `Sync.kt`, `Notify.kt`, `devices.py`):**
+  When an alert arrived online, `Sync.run()` read `batch` from `ready_events` (with
+  `quick_action=null`) and blocked on `POST /api/v1/ingest/transactions`; tapping `Paid back`
+  during that window updated `ready_events`, and `markUploaded(batch)` then blindly deleted the
+  row — destroying the user's tap. Fixed by checking `ready_events` inside `markUploaded()`'s
+  transaction and atomically promoting any unsent quick action (`Wire.shouldPromoteQuickAction`)
+  into `pending_actions` so `Sync.drainActions()` sends it immediately. Also prevented transient
+  out-of-order `404` responses on `POST /api/v1/ingest/actions` from poisoning `client_ops` or
+  dropping actions while the event is still queued locally, and widened `Notify.instantNotificationId`
+  stride to `4` for collision-free action slots. End-to-end persistence across `recompute()` and
+  Tier 3 merges is verified in `test_phone_ingest.py`.
+
+## D-178 Splitwise-style Split UX, real owner display name, crisp WhatsApp icon, and People split manager (2026-12-18)
+
+UpgradePhase 4 P0 polish (`frontend/src/lib/splits.ts`, `frontend/src/screens/Split.tsx`, `ui.tsx`, `Transactions.tsx`):
+- Uses the user's cleaned profile display name (`formatOwnerDisplayName()`, falling back to `"Me"`)
+  in Split rows, WhatsApp group breakdowns, and `/pay?pn=...` links instead of generic `"You"`.
+- Replaces the jagged dual-stroke WhatsApp icon with a crisp single-path filled `viewBox="0 0 24 24"`
+  glyph (`WhatsAppIcon`).
+- Expands `SplitView` into a tall (`max-h-[94dvh]`), spacious Splitwise-style sheet (`min-h-[56px]`
+  participant rows, large numeric inputs, explicit `Delete split` with inline confirm).
+- Upgrades `OwedSplitsBanner` in `Splits & People` so tapping any split row opens **`Edit split`**
+  directly (`requestSplitOpen` / `takeSplitOpen`), settling displays a **5-second Undo toast**,
+  and a collapsible **`Recently settled (N)`** section preserves 1-tap `Edit` and `Undo`.
+
+## D-179 Bills, Return-Window & Warranty Vault (`0023_attachments_warranties.py`) (2026-12-18)
+
+UpgradePhase 4 backend vault (`models.py`, `storage.py`, `pipeline/attachments.py`, `v1.py`, `snapshot.py`, `account.py`):
+- Adds `attachments` table (`owner_id`, `transaction_id` `ON DELETE CASCADE`, nullable `storage_path`,
+  `mime_type` CHECK `jpeg|png|webp|pdf`, `size_bytes <= 5 MB`, `label`, `merchant_note`,
+  `return_until_date`, `warranty_until_date`). Postgres RLS enabled; deleted with account in
+  `account.py` alongside best-effort private Supabase Storage cleanup (`receipts` bucket).
+- Stores uploaded files under strict owner-prefixed paths `{owner_id}/{txn_id}/{uuid}.{ext}` via
+  stdlib `urllib` (`storage.py`, zero new runtime dependencies), gracefully falling back to
+  metadata-only mode when storage env vars are unset in local dev/tests.
+- Adds 5 user-scoped routes (`GET /attachments`, `POST /transactions/{txn_id}/attachments`,
+  `PATCH /attachments/{id}`, `GET /attachments/{id}/url` returning a 5-min signed URL,
+  `DELETE /attachments/{id}` — all 64 OpenAPI routes enforced by `test_isolation.py`) and embeds
+  lightweight `attachments[]` metadata in `GET /api/v1/sync/snapshot`.
+
+## D-180 On-device ML Kit Receipt OCR, local expiry reminders, and Bills Pro Hub (2026-12-18)
+
+UpgradePhase 4 Android & Frontend (`ReceiptOcrPlugin.kt`, `ReceiptParser.kt`, `SmsQueue.kt` DB v9, `Bills.tsx`, `AddTxn.tsx`, `Todo.tsx`):
+- Pins `com.google.mlkit:text-recognition:16.0.1` for 100% on-device OCR (₹0, zero cloud OCR).
+  Uses `FileProvider` camera temp cache URI and Android Photo Picker (`ACTION_PICK_IMAGES`) so
+  zero `READ_EXTERNAL_STORAGE` permissions are needed. Resizes long edge `<= 1600 px` at JPEG
+  quality 80 (~150–350 KB), extracts `amount_paise`, `merchant`, `date`, `return_days_hint`, and
+  `warranty_months_hint` via pure-Kotlin `ReceiptParser.kt` (JVM-tested), and discards raw OCR text.
+- Caches attachment return/warranty dates locally in SQLite (`attachment_reminders`, DB v9) and
+  checks `ExpiryReminders` inside `WorkManager` (`Sync.run()` -> `Notify.postExpiryReminders()`)
+  to fire local notifications (`<= 2d` return, `<= 7d` warranty) once per item without waking Render.
+- Activates **`Bills & Warranties`** (`?bills`) in the Left Pro Hub Drawer (`Expiring` |
+  `Warranties` | `All`), adds **`Scan receipt`** prefill to `+ Add` (`AddTxn.tsx`), **`Attach bill /
+  warranty`** presets inside `TxnSheet`, and dismissible expiring bill cards in `Todo.tsx`.

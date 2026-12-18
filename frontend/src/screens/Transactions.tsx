@@ -11,6 +11,8 @@ import { useApp, useNav } from '../state.tsx'
 import { Button, CategoryTile, Empty, Freshness, Icon, Loaded, MenuButton, Money, MonthSwitcher, RowButton, Section, Sheet } from '../ui.tsx'
 import { asksPaidBack, countsInSpent, inCategory, investmentTag, labelName, leftFor, matches, monthTxns, partyWord, paybackLines, personKey, senderOfCredit } from './derive.ts'
 import { isCredit, nameOf, roleText, subtitle } from './common.ts'
+import { takeSplitOpen } from '../lib/splits.ts'
+import { AttachBillView } from './Bills.tsx'
 import { SplitView } from './Split.tsx'
 
 export function Transactions() {
@@ -192,11 +194,16 @@ export function TxnList({ txns, title, empty = 'No transactions.' }: { txns: Txn
   )
 }
 
-type Step = { kind: 'detail' } | { kind: 'category' } | { kind: 'scope'; slug: string } | { kind: 'label' } | { kind: 'split' }
+type Step = { kind: 'detail' } | { kind: 'category' } | { kind: 'scope'; slug: string } | { kind: 'label' } | { kind: 'split' } | { kind: 'bill' }
 
 function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
-  // "Change category" on a payment notification opens at the category list (5B-2, D-142).
-  const [step, setStep] = useState<Step>(() => (takeCategoryOpen(txn.id) && countsInSpent(txn) ? { kind: 'category' } : { kind: 'detail' }))
+  // "Change category" on a payment notification opens at the category list (5B-2, D-142);
+  // tapping a split row in Splits & People opens directly at SplitView (D-178).
+  const [step, setStep] = useState<Step>(() => {
+    if (takeSplitOpen(txn.id) && txn.direction === 'debit') return { kind: 'split' }
+    if (takeCategoryOpen(txn.id) && countsInSpent(txn)) return { kind: 'category' }
+    return { kind: 'detail' }
+  })
   const [newLabel, setNewLabel] = useState('')
   const [load] = useSnapshot()
   const { ops } = useOutbox()
@@ -216,6 +223,7 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
   const sender = load.status === 'ready' ? senderOfCredit(txn, load.data.todo) : undefined
   const paybacks = load.status === 'ready' && txn.direction === 'debit' ? paybackLines(txn, load.data, nameOf) : []
   const txnSplit = load.status === 'ready' ? (load.data.splits ?? []).find((sp) => sp.transaction_id === txn.id) : undefined
+  const txnBills = load.status === 'ready' ? (load.data.attachments ?? []).filter((a) => a.transaction_id === txn.id) : []
   const left = load.status === 'ready' ? leftFor(txn, load.data.todo) : undefined
   // Not a payment (D-103) as it will be once a waiting action syncs.
   const pendingCount = mark.counted && mark.counted.kind !== 'Looks right' ? mark.counted : undefined
@@ -232,7 +240,11 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
   const label = mark.label ? mark.label.choice : (txn.label?.name ?? 'None')
 
   return (
-    <Sheet title={item} onClose={onClose}>
+    <Sheet
+      title={step.kind === 'split' ? 'Split bill' : step.kind === 'bill' ? 'Bill & warranty' : item}
+      tall={step.kind === 'split' || step.kind === 'bill'}
+      onClose={onClose}
+    >
       {step.kind === 'detail' && (
         <div className="px-4 py-4">
           <p className="text-[min(1.875rem,11vw)] font-semibold whitespace-nowrap">
@@ -303,9 +315,14 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
             <Button onClick={() => setStep({ kind: 'category' })} disabled={!counts}>Change category</Button>
             <Button onClick={() => setStep({ kind: 'label' })}>Label</Button>
             {txn.direction === 'debit' && txn.id > 0 && (
-              <Button className="col-span-2" kind={txnSplit ? 'primary' : 'plain'} onClick={() => setStep({ kind: 'split' })}>
-                {txnSplit ? `Manage split (${txnSplit.pending_paise > 0 ? `${rupees(txnSplit.pending_paise, true)} owed` : 'Settled'})` : 'Split bill'}
-              </Button>
+              <>
+                <Button className="col-span-2" kind={txnSplit ? 'primary' : 'plain'} onClick={() => setStep({ kind: 'split' })}>
+                  {txnSplit ? `Manage split (${txnSplit.pending_paise > 0 ? `${rupees(txnSplit.pending_paise, true)} owed` : 'Settled'})` : 'Split bill'}
+                </Button>
+                <Button className="col-span-2" onClick={() => setStep({ kind: 'bill' })}>
+                  {txnBills.length > 0 ? `Bills & warranty (${txnBills.length})` : 'Attach bill / warranty'}
+                </Button>
+              </>
             )}
           </div>
           {!counts && <p className="mt-2 text-xs text-muted">Only spending has a category to change.</p>}
@@ -335,6 +352,7 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
         </div>
       )}
       {step.kind === 'split' && <SplitView txn={txn} split={txnSplit} onBack={() => setStep({ kind: 'detail' })} />}
+      {step.kind === 'bill' && <AttachBillView txn={txn} existing={txnBills} onBack={() => setStep({ kind: 'detail' })} />}
       {step.kind === 'category' && (
         <ul aria-label="Categories" className="divide-y divide-line">
           {cats.map((c) => (
