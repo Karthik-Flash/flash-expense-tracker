@@ -6,6 +6,7 @@ import { OpSheet } from './Sync.tsx'
 import { usePeople, useSnapshot } from '../data/store.ts'
 import { currentMonth, dayKey, dayLabel, fullLabel, today, txnClockTime } from '../lib/dates.ts'
 import { rupees } from '../lib/money.ts'
+import { deleteLocalBillRef } from '../native/ocr.ts'
 import { provisionalTxn, takeCategoryOpen } from '../provisional.ts'
 import { useApp, useNav } from '../state.tsx'
 import { Button, CategoryTile, Empty, Freshness, Icon, Loaded, MenuButton, Money, MonthSwitcher, RowButton, Section, Sheet } from '../ui.tsx'
@@ -354,7 +355,16 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
           {!counts && <p className="mt-2 text-xs text-muted">Only spending has a category to change.</p>}
           <div className="mt-2 flex flex-wrap justify-end gap-x-3">
             {txn.manual && (
-              <button type="button" className="min-h-11 px-1 text-sm text-danger" onClick={() => { save(actions.deleteManualTxn(txn, item)); onClose() }}>
+              <button
+                type="button"
+                className="min-h-11 px-1 text-sm text-danger"
+                onClick={() => {
+                  for (const b of txnBills) {
+                    if (b.local_ref_key) void deleteLocalBillRef(b.local_ref_key)
+                  }
+                  save(actions.deleteManualTxn(txn, item))
+                }}
+              >
                 Delete manual payment
               </button>
             )}

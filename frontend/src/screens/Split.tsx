@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import type { Attachment, Snapshot, Split, SplitShare, Txn } from '../api/types.ts'
-import { actions, enqueue, useOutbox } from '../data/outbox.ts'
+import { actions, deletedTxnIds, enqueue, useOutbox } from '../data/outbox.ts'
 import { usePeople, useSnapshot } from '../data/store.ts'
 import { dayLabel } from '../lib/dates.ts'
 import { parsePaise, rupees } from '../lib/money.ts'
@@ -987,7 +987,15 @@ interface UndoToastState {
 export function OwedSplitsBanner({ snapshot }: { snapshot: Snapshot }) {
   const { ops } = useOutbox()
   const { open } = useNav()
-  const splits = snapshot.splits ?? []
+  const goneTxns = deletedTxnIds(ops)
+  const goneSplits = new Set(
+    ops
+      .filter((o) => o.method === 'DELETE' && /^\/transactions\/\d+\/split$/.test(o.path) && o.state !== 'failed')
+      .map((o) => Number(o.path.slice('/transactions/'.length).split('/', 1)[0])),
+  )
+  const splits = (snapshot.splits ?? []).filter(
+    (sp) => !goneTxns.has(sp.transaction_id) && !goneSplits.has(sp.transaction_id),
+  )
   const upiVpa = currentUpiVpa(snapshot.profile?.settings?.upi_vpa, ops)
   const ownerDisplayName = formatOwnerDisplayName(snapshot.profile?.names)
   const ownerParam = ownerDisplayName === 'Me' ? null : ownerDisplayName
@@ -1204,7 +1212,15 @@ export function PersonSplitsSection({
 }) {
   const { ops } = useOutbox()
   const { open } = useNav()
-  const splits = snapshot.splits ?? []
+  const goneTxns = deletedTxnIds(ops)
+  const goneSplits = new Set(
+    ops
+      .filter((o) => o.method === 'DELETE' && /^\/transactions\/\d+\/split$/.test(o.path) && o.state !== 'failed')
+      .map((o) => Number(o.path.slice('/transactions/'.length).split('/', 1)[0])),
+  )
+  const splits = (snapshot.splits ?? []).filter(
+    (sp) => !goneTxns.has(sp.transaction_id) && !goneSplits.has(sp.transaction_id),
+  )
   const upiVpa = currentUpiVpa(snapshot.profile?.settings?.upi_vpa, ops)
   const ownerDisplayName = formatOwnerDisplayName(snapshot.profile?.names)
   const ownerParam = ownerDisplayName === 'Me' ? null : ownerDisplayName
