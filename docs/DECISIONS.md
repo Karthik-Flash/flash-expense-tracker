@@ -2625,3 +2625,47 @@ Phase 4.2 (`data/outbox.ts`, `Bills.tsx`, `Drawer.tsx`, `AddTxn.tsx`, `index.css
 - Adds `cubic-bezier(0.22, 1, 0.36, 1)` GPU-composited (`transform`/`opacity`) animations for bottom
   sheets, Left Drawer, tab transitions, lightbox fade, and sync shimmer, gated by
   `prefers-reduced-motion: reduce`.
+
+## D-186 Persistent local bill preview copy & opaque portal lightbox (2026-12-18)
+
+Phase 4.3 (`LocalBillStore.kt`, `ReceiptOcrPlugin.kt`, `file_paths.xml`, `BillPreview.tsx`, `index.css`):
+- **Persistent viewing copy (`filesDir/bill_previews/<key>.jpg`):** Whenever a bill is scanned via
+  Camera or Gallery, saves a compressed `<= 1600 px` JPEG (q82) into app-private `filesDir` (not
+  purgeable `cacheDir`) alongside the Gallery `content://` URI. `getBillPreview()` reads it first
+  (<20 ms, immune to Samsung/Android URI permission resets across reboots), and `openInGallery()`
+  falls back to it via `FileProvider` if the user ever deletes the original from Gallery. Deleted
+  automatically when the attachment or manual transaction is deleted (original Gallery photo untouched).
+- **Opaque portal `BillLightbox`:** Renders via `createPortal(..., document.body)` at `z-[60]` with
+  solid opaque `bg-zinc-950` (and ends `flash-sheet-in` at `transform: none` without lingering
+  `will-change: transform`) so underlying `Sheet` headers never bleed through. Supports pinch-to-zoom
+  (`1x..3.5x`), tap-to-zoom, Android back-button dismissal, and renders at most one error state.
+
+## D-187 Hardened GPay/UPI outgoing debit capture (`notif-1.1.0`) & 4-dish OCR fix (2026-12-18)
+
+Phase 4.3 (`shared/rules/notif_rules_v1.json`, `NotificationParser.kt`, `FlashNotificationListener.kt`, `Sync.kt`, `ReceiptParser.kt`, `test_notif_rules.py`):
+- **`notif-1.1.0` outgoing debit templates:** Adds `N08_YOU_PAID_PAYEE_AMT`,
+  `N09_TITLE_PAYEE_PAID_BODY`, `N10_TITLE_PAYEE_AMT_PAID_BODY`, and `N11_AMT_PAID_TO` covering
+  `"You paid <Merchant> ₹30"`, merchant-as-title `"Paid ₹30"` / `"You paid ₹30.00"` / `"₹30 paid"` /
+  `"Sent ₹30"` / `"Payment of ₹30 successful"`. Guards `N01_PAID_YOU` and `N02_SENT_YOU` with
+  `(?!You\\b)` and requires `sent you` so `"You sent ₹30"` can never be misclassified as a credit.
+- **Extras, NBSP & diagnostics:** Reads `EXTRA_TITLE`, `EXTRA_TEXT`, `EXTRA_BIG_TEXT`,
+  `EXTRA_SUB_TEXT`, and `EXTRA_TEXT_LINES`; normalizes NBSP/thin/zero-width spaces; permits
+  single-item `FLAG_GROUP_SUMMARY` only when no child notification exists for the same `groupKey`;
+  rebinds paused listeners from `Sync.run()`; logs privacy-safe `notif_ignored:<app>:<reason>`
+  diagnostic codes (zero raw text). Verified in both `NotificationParserTest.kt` and `test_notif_rules.py`.
+- **4-dish OCR recovery:** Fixes consecutive slashed-zero `O` runs (`260.OO` -> `260.00`), leading
+  `I`/`l`/`|` digits (`I20,00` -> `120.00`), single-comma decimals, 1-decimal prices, dropped `.00`
+  after explicit qty (`x2 100`), divider-excluded `medianHeight`, and vertical-overlap row clustering.
+
+## D-188 Clean attachment labels, optional dish split toggle & Admin drawer highlight (2026-12-18)
+
+Phase 4.3 (`Transactions.tsx`, `Bills.tsx`, `AddTxn.tsx`, `Split.tsx`, `Drawer.tsx`, `Todo.tsx`):
+- Replaces redundant `Bills & warranty (1)` with **`Add return / warranty`** or
+  **`Edit return & warranty`** (+ active countdown pill; count shown only for `2+`), uses `item/items`
+  for non-food bills and `dish/dishes` only for `food_drinks`, and shortens inline card subtext to
+  `N items · Tap to view` / `Tap to view receipt` (no mid-word truncation).
+- Defaults new splits to **`Equal`** and keeps scanned dishes behind an optional collapsible
+  **`Split by dishes (N) ▾`** / **`Split by items (N) ▾`** dropdown toggle.
+- Upgrades Left Drawer header with user avatar initials, display name, email, prominent accent
+  **`Admin`** pill, and accent-highlighted **`Admin · Members & Invites`** row; filters deleted
+  manual transactions and splits immediately across `Drawer`, `Split`, and `Todo`.

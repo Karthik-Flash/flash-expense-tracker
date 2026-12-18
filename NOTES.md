@@ -6,7 +6,21 @@ Status, open items and where things are. Updated after every task. The commands 
 
 ## Status
 
-**Phase 4.2 implemented on `feat/phase4.2-gallery-bills-ocr-v2-dish-split-polish`** (18 Dec 2026):
+**Phase 4.3 Lock-In implemented on `fix/phase4.3-bill-viewer-gpay-admin-polish`** (18 Dec 2026):
+Fixed inline `View bill` viewer with persistent app-private `filesDir/bill_previews/<key>.jpg`
+copy (`LocalBillStore.kt`, immune to URI permission resets, `FileProvider` fallback) and solid
+opaque `bg-zinc-950` portal `BillLightbox` with pinch/tap-to-zoom and single error state (D-186);
+hardened GPay/UPI outgoing debit capture to `notif-1.1.0` (`N08`–`N11`, `You sent` debit guard,
+`EXTRA_SUB_TEXT`/`EXTRA_TEXT_LINES`, NBSP normalization, single-item group-summary check, `Sync.kt`
+rebind, privacy-safe `notif_ignored:<app>:<reason>` diagnostics, Python parity test
+`test_notif_rules.py`) and fixed the 4th missing restaurant dish in `ReceiptParser.kt` (`260.OO`
+consecutive slashed-zero fix, vertical-overlap clustering, divider-excluded `medianHeight`, D-187);
+cleaned attachment labels (`Add return / warranty` / `Edit return & warranty`, `item/items` vs
+`dish/dishes`, non-truncating card subtext), made dish-wise split strictly optional behind
+`Split by dishes (N) ▾` defaulting to `Equal`, highlighted the `Admin` profile header & row in
+`Drawer.tsx`, and cleared stale split/attachment counts immediately on manual delete (D-188).
+
+**Phase 4.2 merged to `main`** (18 Dec 2026):
 Shipped **OCR v2 + dish extractor** (D-182: EXIF orientation normalization, `>= 1400 px` upscale
 capped at `2400 px`, `32 px` white padding in `ReceiptOcrPlugin.kt`; `repairOcrText` glyph repair,
 split/dot Indian amount reassembly, single-digit total guard, specificity-first domain stems in
@@ -106,9 +120,9 @@ phone, several users with invites, Insights (analytics, export, profile, admin),
 per-credit answers, the back button, categorise-1.4.0, To-do clean-up and weekly backups.
 Tags: `phase-5-done`, `phase-5-final`, `phase-5-wrapped`.
 
-Engine versions: `hdfc-1.3.0`, `sbi-1.1.0`, `generic-1.1.0`, `notif-1.0.0`, `stmt-hdfc-1.1.0`,
+Engine versions: `hdfc-1.3.0`, `sbi-1.1.0`, `generic-1.1.0`, `notif-1.1.0`, `stmt-hdfc-1.1.0`,
 `merchant-1.2.0`, `reconcile-1.8.0`, `categorise-2.0.0`. Alembic head: `0024`. Decisions:
-D-001 to D-185 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
+D-001 to D-188 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
 [CHANGELOG.md](CHANGELOG.md). The per-task log of Phases 0 to 5 is in git history (tag
 `phase-5-final`).
 
