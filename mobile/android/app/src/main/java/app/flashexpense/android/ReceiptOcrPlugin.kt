@@ -237,7 +237,7 @@ class ReceiptOcrPlugin : Plugin() {
                 return
             }
             val previewUrl = if (ref != null) {
-                LocalBillStore.cacheThumbnailFromBitmap(context, ref.localRefKey, oriented)
+                LocalBillStore.savePreviewAndThumbFromBitmap(context, ref.localRefKey, oriented)
             } else {
                 null
             }

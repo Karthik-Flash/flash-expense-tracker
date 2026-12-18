@@ -1,11 +1,12 @@
 import { useEffect, useRef } from 'react'
 
 import { pushBack } from '../back.ts'
-import { mergedAttachments, unsynced, useOutbox } from '../data/outbox.ts'
+import { deletedTxnIds, mergedAttachments, unsynced, useOutbox } from '../data/outbox.ts'
 import { useSnapshot } from '../data/store.ts'
 import { isExpiringSoon } from '../lib/bills.ts'
 import { today } from '../lib/dates.ts'
 import { rupees } from '../lib/money.ts'
+import { formatOwnerDisplayName } from '../lib/splits.ts'
 import { isNativeApp } from '../native/sms.ts'
 import { navigate, useApp, useNav } from '../state.tsx'
 import { Icon } from '../ui.tsx'
@@ -27,8 +28,24 @@ export function Drawer({ onClose }: { onClose: () => void }) {
   const snap = load.status === 'ready' ? load.data : null
   const admin = snap?.account?.role === 'admin'
   const email = snap?.account?.email ?? null
+  const ownerName = formatOwnerDisplayName(snap?.profile?.names)
+  const displayName = ownerName !== 'Me' ? ownerName : email ? email.split('@')[0] : 'Flash'
+  const initials = displayName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0].toUpperCase())
+    .join('')
   const pendingCount = unsynced(ops)
-  const owedPaise = (snap?.splits ?? []).reduce((sum, sp) => sum + sp.pending_paise, 0)
+  const goneTxns = deletedTxnIds(ops)
+  const goneSplits = new Set(
+    ops
+      .filter((o) => o.method === 'DELETE' && /^\/transactions\/\d+\/split$/.test(o.path) && o.state !== 'failed')
+      .map((o) => Number(o.path.slice('/transactions/'.length).split('/', 1)[0])),
+  )
+  const owedPaise = (snap?.splits ?? [])
+    .filter((sp) => !goneTxns.has(sp.transaction_id) && !goneSplits.has(sp.transaction_id))
+    .reduce((sum, sp) => sum + sp.pending_paise, 0)
   const expiringBillsCount = mergedAttachments(snap?.attachments, ops).filter((a) => isExpiringSoon(a, today())).length
   const captureActive = Boolean(snap?.devices?.some((d) => !d.revoked_utc))
 
@@ -87,19 +104,41 @@ export function Drawer({ onClose }: { onClose: () => void }) {
           if (dx <= -56 && Math.abs(dx) > Math.abs(dy) * 1.4) onClose()
         }}
       >
-        <div className="flex min-h-14 items-center justify-between border-b border-line px-4 pt-[env(safe-area-inset-top)]">
-          <div className="min-w-0 py-2">
-            <p className="truncate font-semibold">Flash: Expense Tracker</p>
-            {email && <p className="truncate text-xs text-muted">{email}</p>}
+        <div className="border-b border-line px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
+              <span
+                aria-hidden="true"
+                className={`flex size-11 shrink-0 items-center justify-center rounded-full text-sm font-bold ${
+                  admin
+                    ? 'bg-accent text-on-accent ring-2 ring-accent/25'
+                    : 'border border-line bg-bg text-ink'
+                }`}
+              >
+                {initials || 'F'}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <p className="truncate text-base font-semibold text-ink">{displayName}</p>
+                  {admin && (
+                    <span className="shrink-0 rounded-full bg-accent/15 px-2 py-0.5 text-[0.6875rem] font-semibold text-accent">
+                      Admin
+                    </span>
+                  )}
+                </div>
+                {email && <p className="truncate text-xs text-muted">{email}</p>}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close menu"
+              className="-mt-1 -mr-2 flex size-10 shrink-0 items-center justify-center rounded-lg text-lg text-muted active:bg-press"
+            >
+              ✕
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close menu"
-            className="-mr-2 flex size-11 shrink-0 items-center justify-center rounded-lg text-lg text-muted"
-          >
-            ✕
-          </button>
+          <p className="mt-2 text-[0.6875rem] font-medium tracking-wide text-muted">Flash: Expense Tracker</p>
         </div>
 
         <nav className="flex-1 overflow-y-auto pb-4" aria-label="App menu">
@@ -212,9 +251,21 @@ export function Drawer({ onClose }: { onClose: () => void }) {
             </li>
             {admin && (
               <li>
-                <button type="button" className={ITEM} onClick={goSheet('members')}>
-                  <span>Admin · People who use Flash</span>
-                  <Icon name="chevron-right" className="text-muted" />
+                <button
+                  type="button"
+                  className={`${ITEM} bg-accent/8 font-medium text-accent active:bg-accent/15`}
+                  onClick={goSheet('members')}
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <Icon name="users" className="text-accent" />
+                    <span className="truncate">Admin · Members &amp; Invites</span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[0.6875rem] font-semibold text-accent">
+                      Admin
+                    </span>
+                    <Icon name="chevron-right" className="text-accent" />
+                  </span>
                 </button>
               </li>
             )}

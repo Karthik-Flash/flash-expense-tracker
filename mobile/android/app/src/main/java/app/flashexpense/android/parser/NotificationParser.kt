@@ -41,32 +41,51 @@ class NotificationParser private constructor(
         text: String?,
         bigText: String?,
         postTimeMs: Long,
+        subText: String? = null,
+        textLines: List<String> = emptyList(),
     ): ParseOutcome {
         val spec = packages[packageName] ?: return ParseOutcome.Unknown("unsupported_package")
-        val cleanTitle = title?.let { Wire.normalBody(it) }?.takeIf { it.isNotEmpty() }
+        val cleanTitle = cleanNotifText(title)
+        val cleanText = cleanNotifText(text)
+        val cleanBig = cleanNotifText(bigText)
+        val cleanSub = cleanNotifText(subText)
+        val cleanLines = textLines.mapNotNull(::cleanNotifText).distinct()
         val bodySource = when {
-            !bigText.isNullOrBlank() && (text.isNullOrBlank() || bigText.length >= text.length) -> bigText
-            else -> text
+            cleanBig != null && (cleanText == null || cleanBig.length >= cleanText.length) -> cleanBig
+            cleanText != null -> cleanText
+            else -> cleanSub
         }
-        val cleanBody = bodySource?.let { Wire.normalBody(it) }?.takeIf { it.isNotEmpty() }
-        val parts = listOfNotNull(cleanTitle, cleanBody).distinct()
-        if (parts.isEmpty()) return ParseOutcome.Unknown("empty_notification", spec.app)
-        val combined = parts.joinToString(" | ")
+        val parts = listOfNotNull(cleanTitle, bodySource, cleanSub).distinct()
+        val allParts = (parts + cleanLines).distinct()
+        if (allParts.isEmpty()) return ParseOutcome.Unknown("empty_notification", spec.app)
+        val combined = parts.joinToString(" | ").ifEmpty { allParts.joinToString(" | ") }
+        val fullCombined = allParts.joinToString(" | ")
 
-        if (GenericParser.FOREIGN.containsMatchIn(combined)) {
+        if (GenericParser.FOREIGN.containsMatchIn(fullCombined)) {
             return ParseOutcome.Unknown("foreign_currency_deferred", spec.app)
         }
         for (rej in rejectPatterns) {
-            if (rej.matcher(combined).find()) {
+            if (rej.matcher(fullCombined).find()) {
                 return ParseOutcome.Unknown("not_a_transaction", spec.app, "rejected_pattern")
             }
         }
 
-        val candidates = listOfNotNull(cleanTitle, cleanBody, combined).distinct()
+        val candidates = buildList {
+            if (cleanTitle != null) add(cleanTitle)
+            if (cleanBody(bodySource) != null) add(bodySource!!)
+            if (cleanText != null) add(cleanText)
+            if (cleanBig != null) add(cleanBig)
+            if (cleanTitle != null && cleanText != null && cleanTitle != cleanText) add("$cleanTitle | $cleanText")
+            if (cleanTitle != null && cleanBig != null && cleanTitle != cleanBig) add("$cleanTitle | $cleanBig")
+            addAll(cleanLines)
+            if (cleanSub != null) add(cleanSub)
+            add(combined)
+            add(fullCombined)
+        }.distinct()
         val txnTimeIso = MoneyAndTime.isoUtc(Instant.ofEpochMilli(postTimeMs))
-        val ref = extractUtr(combined)
+        val ref = extractUtr(fullCombined)
         val utr = MoneyAndTime.canonicalUtr(ref, emptyList())
-        val last4 = extractLast4(combined)
+        val last4 = extractLast4(fullCombined)
 
         for (tpl in templates) {
             if (spec.app !in tpl.apps) continue
@@ -101,7 +120,7 @@ class NotificationParser private constructor(
         }
 
         // Bank app push alerts (e.g. SBI YONO, HDFC, ICICI, Axis, Kotak) often reuse SMS wording.
-        val generic = GenericParser.parse(spec.app, combined, postTimeMs)
+        val generic = GenericParser.parse(spec.app, fullCombined, postTimeMs)
         if (generic is ParseOutcome.Parsed && generic.event.isMoney) {
             val ev = generic.event
             return ParseOutcome.Parsed(
@@ -117,6 +136,21 @@ class NotificationParser private constructor(
             )
         }
         return ParseOutcome.Unknown("no_template", spec.app)
+    }
+
+    private fun cleanBody(s: String?): String? = s?.takeIf { it.isNotEmpty() }
+
+    /** Normalize NBSP / narrow NBSP / thin spaces / zero-width chars before `Wire.normalBody`. */
+    private fun cleanNotifText(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val normalizedSpaces = raw
+            .replace('\u00A0', ' ')
+            .replace('\u202F', ' ')
+            .replace('\u2009', ' ')
+            .replace('\u2007', ' ')
+            .replace("\u200B", "")
+            .replace("\uFEFF", "")
+        return Wire.normalBody(normalizedSpaces).takeIf { it.isNotEmpty() }
     }
 
     private fun cleanPayee(raw: String): String? {
@@ -151,6 +185,22 @@ class NotificationParser private constructor(
             "your account",
             "account",
             "upi",
+            "you",
+            "google pay",
+            "gpay",
+            "phonepe",
+            "paytm",
+            "bhim",
+            "amazon pay",
+            "cred",
+            "payment successful",
+            "payment sent",
+            "payment received",
+            "money sent",
+            "money received",
+            "transaction successful",
+            "payment",
+            "alert",
         )
 
         @Suppress("UNCHECKED_CAST")

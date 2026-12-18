@@ -1,7 +1,7 @@
 import { useState } from 'react'
 
 import type { Category, PartyKind, Sender, Snapshot, Suggestion, Transfer, Txn } from '../api/types.ts'
-import { actions, checksView, enqueue, personMark, senderMark, shownName, todoView, useOutbox, type Op } from '../data/outbox.ts'
+import { actions, checksView, enqueue, mergedAttachments, personMark, senderMark, shownName, todoView, useOutbox, type Op } from '../data/outbox.ts'
 import { usePeople, useSnapshot } from '../data/store.ts'
 import { todoExpiringBills, type ExpiringTodoBill } from '../lib/bills.ts'
 import { dayLabel, istTime, monthOf, timeLabel, today, txnClockTime } from '../lib/dates.ts'
@@ -58,7 +58,7 @@ export function TodoScreen() {
           // An item with an answer in the outbox leaves its list at once (D-093).
           const t = todoView(todo, ops)
           const checks = checksView(transactions, ops)
-          const expiringBills = todoExpiringBills(attachments ?? [], today(), dismissedBills)
+          const expiringBills = todoExpiringBills(mergedAttachments(attachments, ops), today(), dismissedBills)
           const chips = topCategories(transactions, categories)
           const personOf = (txnId: number) => transactions.find((x) => x.id === txnId)?.person_id ?? null
           const warnFor = (key: string | null | undefined): PartyKind | undefined =>

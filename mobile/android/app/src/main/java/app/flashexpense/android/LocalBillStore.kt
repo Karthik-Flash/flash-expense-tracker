@@ -27,8 +27,8 @@ import kotlin.math.roundToInt
 
 /**
  * 100% on-device bill photo storage backed by Android MediaStore Gallery (`Pictures/Flash Bills`)
- * or app-private `filesDir/bills/`, plus persistable document URIs and local thumbnail cache
- * (Phase 4.2, D-183). Zero bill binaries are ever uploaded to the cloud.
+ * or app-private `filesDir/bills/`, plus a persistent compressed viewing copy in
+ * `filesDir/bill_previews/` (Phase 4.2 / 4.3, D-183, D-186). Zero bill binaries ever leave the phone.
  */
 object LocalBillStore {
     private const val GALLERY_REL_PATH = "Pictures/Flash Bills"
@@ -121,6 +121,26 @@ object LocalBillStore {
         return ref
     }
 
+    /**
+     * Save BOTH a persistent crisp full viewing copy (`filesDir/bill_previews/<key>.jpg`, <=1600px,
+     * JPEG q82, never purged by Android cache eviction and immune to URI permission resets) AND a
+     * fast 480px thumbnail (`cacheDir/bill_thumbs/<key>.jpg`). Returns the thumbnail data URL.
+     */
+    fun savePreviewAndThumbFromBitmap(context: Context, localRefKey: String, src: Bitmap): String? {
+        runCatching {
+            val fullBmp = scaleDown(src, FULL_EDGE_PX)
+            val fullBytes = ByteArrayOutputStream().use { out ->
+                fullBmp.compress(Bitmap.CompressFormat.JPEG, FULL_QUALITY, out)
+                out.toByteArray()
+            }
+            if (fullBmp !== src) fullBmp.recycle()
+            val pFile = previewFile(context, localRefKey)
+            pFile.parentFile?.mkdirs()
+            FileOutputStream(pFile).use { it.write(fullBytes) }
+        }
+        return cacheThumbnailFromBitmap(context, localRefKey, src)
+    }
+
     fun cacheThumbnailFromBitmap(context: Context, localRefKey: String, src: Bitmap): String? {
         return runCatching {
             val thumb = scaleDown(src, THUMB_EDGE_PX)
@@ -144,79 +164,130 @@ object LocalBillStore {
         if (existing != null && !existing.savedToGallery && existing.galleryUri.startsWith("file://")) {
             runCatching { File(existing.galleryUri.removePrefix("file://")).delete() }
         }
+        runCatching { previewFile(context, localRefKey).delete() }
         runCatching { thumbFile(context, localRefKey).delete() }
         SmsQueue(context).use { it.deleteLocalBillRef(localRefKey) }
     }
 
     fun loadPreview(context: Context, localRefKey: String, full: Boolean): PreviewResult? {
-        val ref = getRef(context, localRefKey) ?: return null
-        if (ref.mimeType == "application/pdf") {
+        val ref = getRef(context, localRefKey)
+        val pFile = previewFile(context, localRefKey)
+        val tFile = thumbFile(context, localRefKey)
+        val displayName = ref?.displayName ?: "Receipt.jpg"
+        val savedToGallery = ref?.savedToGallery ?: false
+
+        if (ref?.mimeType == "application/pdf") {
             val exists = targetExists(context, ref.galleryUri)
             return PreviewResult(
                 dataUrl = null,
                 mimeType = ref.mimeType,
-                displayName = ref.displayName,
-                savedToGallery = ref.savedToGallery,
+                displayName = displayName,
+                savedToGallery = savedToGallery,
                 missing = !exists,
             )
         }
-        val cached = thumbFile(context, localRefKey)
-        if (!full && cached.exists() && cached.length() > 0L) {
-            val bytes = runCatching { cached.readBytes() }.getOrNull()
+
+        // 1. Always read from persistent `filesDir/bill_previews/<key>.jpg` (or cached thumb) first:
+        // guaranteed <20ms offline and immune to Samsung/Android content:// URI permission resets.
+        if (full && pFile.exists() && pFile.length() > 0L) {
+            val bytes = runCatching { pFile.readBytes() }.getOrNull()
             if (bytes != null) {
                 return PreviewResult(
                     dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP),
                     mimeType = "image/jpeg",
-                    displayName = ref.displayName,
-                    savedToGallery = ref.savedToGallery,
+                    displayName = displayName,
+                    savedToGallery = savedToGallery,
                     missing = false,
                 )
             }
         }
-        val targetEdge = if (full) FULL_EDGE_PX else THUMB_EDGE_PX
-        val quality = if (full) FULL_QUALITY else THUMB_QUALITY
-        val bmp = decodeScaledOriented(context, ref.galleryUri, targetEdge)
+        if (!full && tFile.exists() && tFile.length() > 0L) {
+            val bytes = runCatching { tFile.readBytes() }.getOrNull()
+            if (bytes != null) {
+                return PreviewResult(
+                    dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP),
+                    mimeType = "image/jpeg",
+                    displayName = displayName,
+                    savedToGallery = savedToGallery,
+                    missing = false,
+                )
+            }
+        }
+        if (!full && pFile.exists() && pFile.length() > 0L) {
+            val bmp = decodeScaledOriented(context, "file://${pFile.absolutePath}", THUMB_EDGE_PX)
+            if (bmp != null) {
+                val url = cacheThumbnailFromBitmap(context, localRefKey, bmp)
+                bmp.recycle()
+                if (url != null) {
+                    return PreviewResult(
+                        dataUrl = url,
+                        mimeType = "image/jpeg",
+                        displayName = displayName,
+                        savedToGallery = savedToGallery,
+                        missing = false,
+                    )
+                }
+            }
+        }
+
+        // 2. Fallback to original Gallery content:// URI (and backfill persistent preview if readable).
+        if (ref == null) return null
+        val bmp = decodeScaledOriented(context, ref.galleryUri, FULL_EDGE_PX)
         if (bmp == null) {
             return PreviewResult(
                 dataUrl = null,
                 mimeType = ref.mimeType,
-                displayName = ref.displayName,
-                savedToGallery = ref.savedToGallery,
+                displayName = displayName,
+                savedToGallery = savedToGallery,
                 missing = true,
             )
         }
-        val bytes = ByteArrayOutputStream().use { out ->
-            bmp.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        val fullBytes = ByteArrayOutputStream().use { out ->
+            bmp.compress(Bitmap.CompressFormat.JPEG, FULL_QUALITY, out)
             out.toByteArray()
         }
-        if (!full) {
-            runCatching {
-                cached.parentFile?.mkdirs()
-                FileOutputStream(cached).use { it.write(bytes) }
-            }
+        runCatching {
+            pFile.parentFile?.mkdirs()
+            FileOutputStream(pFile).use { it.write(fullBytes) }
         }
+        val thumbUrl = cacheThumbnailFromBitmap(context, localRefKey, bmp)
         bmp.recycle()
         return PreviewResult(
-            dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP),
+            dataUrl = if (full) {
+                "data:image/jpeg;base64," + Base64.encodeToString(fullBytes, Base64.NO_WRAP)
+            } else {
+                thumbUrl
+            },
             mimeType = "image/jpeg",
-            displayName = ref.displayName,
-            savedToGallery = ref.savedToGallery,
+            displayName = displayName,
+            savedToGallery = savedToGallery,
             missing = false,
         )
     }
 
     fun buildViewIntent(context: Context, ref: SmsQueue.LocalBillRef): Intent? {
-        if (!targetExists(context, ref.galleryUri)) return null
-        val viewUri = if (ref.galleryUri.startsWith("file://")) {
-            val file = File(ref.galleryUri.removePrefix("file://"))
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        } else {
-            Uri.parse(ref.galleryUri)
+        if (targetExists(context, ref.galleryUri)) {
+            val viewUri = if (ref.galleryUri.startsWith("file://")) {
+                val file = File(ref.galleryUri.removePrefix("file://"))
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            } else {
+                Uri.parse(ref.galleryUri)
+            }
+            return Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(viewUri, ref.mimeType)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
         }
-        return Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(viewUri, ref.mimeType)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Fallback: if the user deleted the original from Gallery, still open our persistent copy.
+        val pFile = previewFile(context, ref.localRefKey)
+        if (pFile.exists() && pFile.length() > 0L) {
+            val viewUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", pFile)
+            return Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(viewUri, "image/jpeg")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
         }
+        return null
     }
 
     fun targetExists(context: Context, uriStr: String): Boolean {
@@ -290,6 +361,9 @@ object LocalBillStore {
         val h = max(1, (src.height * scale).roundToInt())
         return Bitmap.createScaledBitmap(src, w, h, true)
     }
+
+    private fun previewFile(context: Context, localRefKey: String): File =
+        File(File(context.filesDir, "bill_previews"), "$localRefKey.jpg")
 
     private fun thumbFile(context: Context, localRefKey: String): File =
         File(File(context.cacheDir, "bill_thumbs"), "$localRefKey.jpg")
