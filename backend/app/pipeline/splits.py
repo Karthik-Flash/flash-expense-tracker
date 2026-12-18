@@ -104,8 +104,11 @@ def splits_of(session: Session, owner_id: uuid.UUID) -> list[dict]:
     ).all()
     if not splits:
         return []
+    split_ids = [sp.id for sp in splits]
     shares = session.scalars(
-        select(SplitShare).where(SplitShare.owner_id == owner_id).order_by(SplitShare.id)
+        select(SplitShare)
+        .where(SplitShare.owner_id == owner_id, SplitShare.split_id.in_(split_ids))
+        .order_by(SplitShare.id)
     ).all()
     by_split: dict[int, list[SplitShare]] = defaultdict(list)
     for sh in shares:

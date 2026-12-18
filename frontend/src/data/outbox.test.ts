@@ -404,7 +404,7 @@ const manualBill = (name = 'Test Bakery') =>
 
 test('D-189: deleting a pending manual bill cancels POST /transactions with zero network calls', async () => {
   const s = server()
-  await startData(s.api, 'owner-a', 'user-a')
+  await startData(s.api, 'user-a')
   await startOutbox(s.api)
   // Put an offline failure first or cancel before drain starts: enqueue while paused via offline mode.
   s.next('offline')
@@ -441,7 +441,7 @@ test('D-189: deleting an in-flight manual bill hides it at once and chains DELET
       return { status: 200, detail: null, message: '', body: { result: { id: 777 } } }
     },
   }
-  await startData(api, 'owner-a', 'user-a')
+  await startData(api, 'user-a')
   await startOutbox(api)
 
   const created = await enqueue(manualBill('Test Hardware'))
@@ -462,7 +462,7 @@ test('D-189: deleting an in-flight manual bill hides it at once and chains DELET
 
 test('D-189: deleting a just-confirmed manual bill uses its resolved server id before snapshot sweep', async () => {
   const s = server()
-  await startData(s.api, 'owner-a', 'user-a')
+  await startData(s.api, 'user-a')
   await startOutbox(s.api)
   s.next({ status: 201, body: { result: { id: 888, manual: true } } }, 'ok')
 
@@ -477,7 +477,7 @@ test('D-189: deleting a just-confirmed manual bill uses its resolved server id b
 
 test('D-189: post-sync delete removes manual payment + bill, but only attachment for bank transactions', async () => {
   const s = server()
-  await startData(s.api, 'owner-a', 'user-a')
+  await startData(s.api, 'user-a')
   await startOutbox(s.api)
 
   // Manual txn: queue a pending extra attachment while offline, then delete the bill -> cancels pending attach & deletes txn.
@@ -492,4 +492,42 @@ test('D-189: post-sync delete removes manual payment + bill, but only attachment
   await deleteBillWithLinked({ id: 11, transaction_id: 99 }, txn(99, { manual: false }), 'Test Bank')
   await drain()
   assert.deepEqual(s.applied, ['DELETE /transactions/55', 'DELETE /attachments/11'])
+})
+
+test('D-189: drain coalesces a multi-op burst into a single snapshot refresh', async () => {
+  let fetches = 0
+  let markFirst = () => {}
+  const firstStarted = new Promise<void>((r) => (markFirst = r))
+  let releaseFirst = () => {}
+  const gate = new Promise<void>((r) => (releaseFirst = r))
+  let sent = 0
+  const base = server(async () => {
+    fetches += 1
+    return { status: 200, etag: `"e${fetches}"`, snapshot: snap, bytes: 1 }
+  })
+  const api: Api = {
+    ...base.api,
+    async send() {
+      sent += 1
+      if (sent === 1) {
+        markFirst()
+        await gate
+      }
+      return { status: 200, detail: null, message: '' }
+    },
+  }
+  await startData(api, 'user-a')
+  await startOutbox(api)
+  const before = fetches
+
+  await enqueue(tap(1))
+  const inflight = drain()
+  await firstStarted
+  await enqueue(tap(1))
+  await enqueue(tap(1))
+  releaseFirst()
+  await inflight
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(sent, 3)
+  assert.equal(fetches - before, 1)
 })

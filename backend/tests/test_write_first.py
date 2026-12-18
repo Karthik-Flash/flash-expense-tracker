@@ -76,3 +76,37 @@ def test_writes_answer_without_a_recompute_and_reads_catch_up(client, data, db_e
         ops.recompute = real
     with sessionmaker(db_engine)() as s:
         assert s.get(OwnerCategory, t["id"]).category == "health"
+
+
+def test_metadata_writes_skip_pending_recompute(client, data, db_engine, monkeypatch):
+    """D-189: recomputes=False metadata writes skip ensure_fresh while bumping data_versions."""
+    t = next(t for t in all_transactions(client) if t["role"] == "spend")
+    etag_before = get(client, "/api/v1/sync/snapshot").headers["etag"]
+
+    assert (
+        send(
+            client,
+            "PUT",
+            f"/api/v1/transactions/{t['id']}/category",
+            {"category": "travel", "scope": "transaction"},
+            uuid.uuid4(),
+        ).status_code
+        == 200
+    )
+    calls: list[str] = []
+    real = ops.recompute
+
+    def counting(*args, **kwargs):
+        calls.append(args[2])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ops, "recompute", counting)
+    res = send(client, "POST", "/api/v1/labels", {"name": "Test Metadata Trip"}, uuid.uuid4())
+    assert res.status_code == 201
+    assert calls == []
+    with sessionmaker(db_engine)() as s:
+        assert s.get(RecomputeMark, OWNER_A) is not None
+
+    snap = get(client, "/api/v1/sync/snapshot")
+    assert snap.status_code == 200 and snap.headers["etag"] != etag_before
+    assert calls == ["owner"]

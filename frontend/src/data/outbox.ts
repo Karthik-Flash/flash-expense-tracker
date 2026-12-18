@@ -302,10 +302,12 @@ export function drain(): Promise<void> {
     return running
   }
   running = (async () => {
+    let totalConfirmed = 0
     do {
       again = false
-      await pass()
+      totalConfirmed += await pass()
     } while (again && api && !sync.signIn && sync.nextAttemptAt === null)
+    if (totalConfirmed > 0 && api) void refresh()
   })()
     .catch(() => {}) // pass() records its own errors; a drain never rejects
     .finally(() => {
@@ -325,7 +327,7 @@ function later(code: string, message = ''): void {
   publish({ nextAttemptAt: Date.now() + delay, lastError: message ? `${code}: ${message}` : code })
 }
 
-async function pass(): Promise<void> {
+async function pass(): Promise<number> {
   const started = Date.now()
   let sent = 0
   let confirmed = 0
@@ -384,10 +386,11 @@ async function pass(): Promise<void> {
       }
       if (op.method === 'POST' && op.path === '/transactions' && canceledCreateSeqs.has(op.seq)) {
         // Canceled in-flight create did not succeed: discard cleanly without retrying.
-        canceledCreateSeqs.delete(op.seq)
-        confirmedAsk.delete(op.seq)
-        publish({ ops: sync.ops.filter((o) => o.seq !== op!.seq) })
-        await safe(() => deleteOp(op.seq))
+        const seq = op.seq
+        canceledCreateSeqs.delete(seq)
+        confirmedAsk.delete(seq)
+        publish({ ops: sync.ops.filter((o) => o.seq !== seq) })
+        await safe(() => deleteOp(seq))
         continue
       }
       let code = outcome.code
@@ -424,7 +427,7 @@ async function pass(): Promise<void> {
     later('app_error')
   }
   if (sent) publish({ lastDrain: { at: started, sent, ms: Date.now() - started } })
-  if (confirmed) void refresh()
+  return confirmed
 }
 
 async function sendOnce(op: Op, defer: boolean): Promise<Outcome> {

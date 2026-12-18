@@ -116,11 +116,14 @@ def write(
 ) -> dict | JSONResponse:
     """Commit one owner answer, its stored answer and a recompute mark, all or nothing.
 
-    Owner actions read derived rows (the party a transaction matches), so the recompute the
-    writes before this one left runs first, as a read would; if it fails, the answer is still
-    saved (D-106). This answer's own recompute is left to the next read.
+    Owner actions that read derived rows (`recomputes=True`) run any pending recompute first,
+    as a read would; if it fails, the answer is still saved (D-106). Metadata-only writes
+    (`recomputes=False`, e.g. bills, splits, labels, settings) skip that pre-read refresh so
+    they never block on a full-history recompute. Each recomputing answer's own recompute is
+    left to the next read.
     """
-    ensure_fresh(session, owner)
+    if recomputes:
+        ensure_fresh(session, owner)
     if op.key is None:
         return _plain(session, owner, action, recomputes)
     slot = (owner, op.key)

@@ -20,7 +20,7 @@ from app.api.auth import Caller, current_owner, current_user
 from app.engine.categorise import UNCATEGORISED
 from app.engine.credits import PaybackRow, payback_links
 from app.engine.reconcile import IST, counted
-from app.models import AppUser, Label, OwnerLinkDecision, Transaction, TxnDerived, TxnLink
+from app.models import AppUser, OwnerLinkDecision, Transaction, TxnDerived, TxnLink
 from app.pipeline import attachments, owner_actions, splits, statement, version
 from app.pipeline.recompute import VERSIONS
 
@@ -249,9 +249,6 @@ def build(session, owner, caller: Caller | None = None, acct: dict | None = None
     senders = v1.senders(owner, session, "all")
     category_left, sender_left = owner_actions.left_parties(session, owner)
     todo, unnamed = todo_merchants(items, category_left)
-    label_ids = session.scalars(
-        select(Label.id).where(Label.owner_id == owner).order_by(Label.name)
-    )
     return {
         "schema_version": SCHEMA_VERSION,
         "owner_id": str(owner),
@@ -293,7 +290,7 @@ def build(session, owner, caller: Caller | None = None, acct: dict | None = None
         # 5A (D-122, D-124): the phones that upload bank SMS, and where a first scan starts.
         "devices": devices.devices_of(session, owner),
         "sms": {"newest_utc": devices.newest_sms(session, owner)},
-        "labels": [v1.label_detail(owner, session, i) for i in label_ids],
+        "labels": v1.label_details(owner, session, in_spent=inv.in_spent),
         "people": v1.people_directory(session, owner),
         "categories": v1.categories(owner),
     } | (account(session, caller) if acct is None else acct)
