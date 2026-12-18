@@ -7,13 +7,14 @@ import { usePeople, useSnapshot } from '../data/store.ts'
 import { currentMonth, dayKey, dayLabel, fullLabel, txnClockTime } from '../lib/dates.ts'
 import { rupees } from '../lib/money.ts'
 import { provisionalTxn, takeCategoryOpen } from '../provisional.ts'
-import { useNav } from '../state.tsx'
-import { Button, CategoryTile, Empty, Freshness, Icon, Loaded, Money, MonthSwitcher, RowButton, Section, Sheet } from '../ui.tsx'
+import { useApp, useNav } from '../state.tsx'
+import { Button, CategoryTile, Empty, Freshness, Icon, Loaded, MenuButton, Money, MonthSwitcher, RowButton, Section, Sheet } from '../ui.tsx'
 import { asksPaidBack, countsInSpent, inCategory, investmentTag, labelName, leftFor, matches, monthTxns, partyWord, paybackLines, personKey, senderOfCredit } from './derive.ts'
 import { isCredit, nameOf, roleText, subtitle } from './common.ts'
 import { SplitView } from './Split.tsx'
 
 export function Transactions() {
+  const { openDrawer } = useApp()
   const { view, month, replace } = useNav()
   const [load, retry] = useSnapshot()
   const cats = load.status === 'ready' ? load.data.categories : []
@@ -35,7 +36,13 @@ export function Transactions() {
             <button type="button" className="min-h-11 shrink-0 px-1 text-sm text-accent" onClick={() => replace({ who: null })}>Show all</button>
           </div>
         ) : (
-          <MonthSwitcher month={month} setMonth={(m) => replace({ month: m })} latest={currentMonth()} />
+          <div className="flex items-center px-4">
+            <MenuButton onClick={openDrawer} />
+            <div className="flex-1">
+              <MonthSwitcher month={month} setMonth={(m) => replace({ month: m })} latest={currentMonth()} />
+            </div>
+            <span className="size-9 shrink-0" aria-hidden="true" />
+          </div>
         )}
         <Freshness />
       </div>

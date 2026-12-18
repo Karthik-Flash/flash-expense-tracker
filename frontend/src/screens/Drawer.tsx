@@ -3,25 +3,31 @@ import { useEffect, useRef } from 'react'
 import { pushBack } from '../back.ts'
 import { unsynced, useOutbox } from '../data/outbox.ts'
 import { useSnapshot } from '../data/store.ts'
+import { rupees } from '../lib/money.ts'
 import { isNativeApp } from '../native/sms.ts'
-import { useApp, useNav } from '../state.tsx'
+import { navigate, useApp, useNav } from '../state.tsx'
 import { Icon } from '../ui.tsx'
-import type { SheetName } from '../view.ts'
+import { HOME, type SheetName } from '../view.ts'
 
 const ITEM = 'flex min-h-11 w-full items-center justify-between gap-3 px-4 text-left text-sm text-ink active:bg-press'
+const SECTION_TITLE = 'px-4 pt-4 pb-1.5 text-[0.6875rem] font-semibold tracking-wider text-muted uppercase'
 
-/** Right-side slide-out drawer (UpgradePhase 2.1). Registers on the back stack so pressing
- *  or swiping Android Back closes the drawer first before leaving the app. */
+/** Left-side Navigation & Pro Hub Drawer (UpgradePhase 3.1, D-174).
+ *  Registers on the back stack so Android Predictive Back closes the drawer first.
+ *  Swipe left on the drawer panel to dismiss. */
 export function Drawer({ onClose }: { onClose: () => void }) {
-  const { open } = useNav()
+  const { open, view } = useNav()
   const { signOut } = useApp()
   const [load] = useSnapshot()
   const { ops } = useOutbox()
   const start = useRef<{ x: number; y: number } | null>(null)
 
-  const admin = load.status === 'ready' && load.data.account?.role === 'admin'
-  const email = load.status === 'ready' ? load.data.account?.email : null
+  const snap = load.status === 'ready' ? load.data : null
+  const admin = snap?.account?.role === 'admin'
+  const email = snap?.account?.email ?? null
   const pendingCount = unsynced(ops)
+  const owedPaise = (snap?.splits ?? []).reduce((sum, sp) => sum + sp.pending_paise, 0)
+  const captureActive = Boolean(snap?.devices?.some((d) => !d.revoked_utc))
 
   useEffect(() => pushBack(onClose), [onClose])
   useEffect(() => {
@@ -32,14 +38,29 @@ export function Drawer({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  const go = (sheet: SheetName) => () => {
+  const goSheet = (sheet: SheetName) => () => {
     onClose()
     open({ sheet })
   }
 
+  const goSplitsPeople = () => {
+    onClose()
+    navigate({ ...HOME, tab: 'home', path: ['category', 'people'], month: view.month }, 'push')
+  }
+
+  const goLabels = () => {
+    onClose()
+    navigate({ ...HOME, tab: 'labels', month: view.month }, 'push')
+  }
+
+  const goExport = () => {
+    onClose()
+    navigate({ ...HOME, tab: 'insights', month: view.month }, 'push')
+  }
+
   return (
     <div
-      className="fixed inset-0 z-40 flex justify-end bg-ink/40"
+      className="fixed inset-0 z-40 flex justify-start bg-ink/40"
       role="dialog"
       aria-modal="true"
       aria-label="Menu"
@@ -48,7 +69,7 @@ export function Drawer({ onClose }: { onClose: () => void }) {
       }}
     >
       <aside
-        className="flex h-full w-[min(20rem,84vw)] flex-col bg-surface shadow-xl"
+        className="flex h-full w-[min(20.5rem,85vw)] flex-col bg-surface shadow-xl"
         onTouchStart={(e) => {
           const t = e.touches[0]
           if (t) start.current = { x: t.clientX, y: t.clientY }
@@ -60,11 +81,11 @@ export function Drawer({ onClose }: { onClose: () => void }) {
           if (!t || !s) return
           const dx = t.clientX - s.x
           const dy = t.clientY - s.y
-          if (dx >= 56 && Math.abs(dx) > Math.abs(dy) * 1.4) onClose()
+          if (dx <= -56 && Math.abs(dx) > Math.abs(dy) * 1.4) onClose()
         }}
       >
         <div className="flex min-h-14 items-center justify-between border-b border-line px-4 pt-[env(safe-area-inset-top)]">
-          <div className="min-w-0">
+          <div className="min-w-0 py-2">
             <p className="truncate font-semibold">Flash: Expense Tracker</p>
             {email && <p className="truncate text-xs text-muted">{email}</p>}
           </div>
@@ -78,56 +99,119 @@ export function Drawer({ onClose }: { onClose: () => void }) {
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto py-2" aria-label="App menu">
-          <ul className="divide-y divide-line">
+        <nav className="flex-1 overflow-y-auto pb-4" aria-label="App menu">
+          <p className={SECTION_TITLE}>Tools</p>
+          <ul className="divide-y divide-line border-y border-line">
             <li>
-              <button type="button" className={ITEM} onClick={go('profile')}>
-                <span>Profile & Own Accounts</span>
+              <button type="button" className={ITEM} onClick={goSplitsPeople}>
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <Icon name="users" className="text-muted" />
+                  <span className="truncate">Splits &amp; People</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5">
+                  {owedPaise > 0 && (
+                    <span className="rounded-full bg-bg px-2 py-0.5 text-xs font-semibold text-positive tabular-nums">
+                      {rupees(owedPaise)} owed
+                    </span>
+                  )}
+                  <Icon name="chevron-right" className="text-muted" />
+                </span>
+              </button>
+            </li>
+            <li>
+              <button type="button" className={ITEM} onClick={goLabels}>
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <Icon name="tag" className="text-muted" />
+                  <span className="truncate">Labels &amp; Trips</span>
+                </span>
                 <Icon name="chevron-right" className="text-muted" />
               </button>
             </li>
             <li>
-              <button type="button" className={ITEM} onClick={go('sms')}>
-                <span>{isNativeApp() ? 'Auto-Capture (Notifications & SMS)' : 'Auto-Capture & Phones'}</span>
+              <div className="flex min-h-11 items-center justify-between gap-3 px-4 text-sm text-muted">
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <Icon name="receipt-text" className="text-muted opacity-70" />
+                  <span className="truncate">Bills &amp; Warranties</span>
+                </span>
+                <span className="shrink-0 rounded-full border border-line bg-bg px-2 py-0.5 text-[0.6875rem] font-medium">
+                  Coming soon
+                </span>
+              </div>
+            </li>
+            <li>
+              <button type="button" className={ITEM} onClick={goExport}>
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <Icon name="trending-up" className="text-muted" />
+                  <span className="truncate">Export Data</span>
+                </span>
+                <Icon name="chevron-right" className="text-muted" />
+              </button>
+            </li>
+          </ul>
+
+          <p className={SECTION_TITLE}>Capture &amp; Accounts</p>
+          <ul className="divide-y divide-line border-y border-line">
+            <li>
+              <button type="button" className={ITEM} onClick={goSheet('sms')}>
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <span
+                    aria-hidden="true"
+                    className={`size-2 shrink-0 rounded-full ${captureActive ? 'bg-positive' : 'bg-muted/50'}`}
+                  />
+                  <span className="truncate">{isNativeApp() ? 'Auto-Capture' : 'Auto-Capture & Phones'}</span>
+                </span>
                 <Icon name="chevron-right" className="text-muted" />
               </button>
             </li>
             <li>
-              <button type="button" className={ITEM} onClick={go('settings')}>
+              <button type="button" className={ITEM} onClick={goSheet('profile')}>
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <Icon name="landmark" className="text-muted" />
+                  <span className="truncate">Your Accounts &amp; UPI ID</span>
+                </span>
+                <Icon name="chevron-right" className="text-muted" />
+              </button>
+            </li>
+          </ul>
+
+          <p className={SECTION_TITLE}>App</p>
+          <ul className="divide-y divide-line border-y border-line">
+            <li>
+              <button type="button" className={ITEM} onClick={goSheet('settings')}>
                 <span>Settings</span>
                 <Icon name="chevron-right" className="text-muted" />
               </button>
             </li>
             <li>
-              <button type="button" className={ITEM} onClick={go('privacy')}>
-                <span>What Flash stores (Privacy)</span>
-                <Icon name="chevron-right" className="text-muted" />
-              </button>
-            </li>
-            <li>
-              <button type="button" className={ITEM} onClick={go('speed')}>
-                <span>Speed, Sync & Diagnostics</span>
+              <button type="button" className={ITEM} onClick={goSheet('privacy')}>
+                <span>Privacy &amp; On-Device Parsing</span>
                 <Icon name="chevron-right" className="text-muted" />
               </button>
             </li>
             {pendingCount > 0 && (
               <li>
-                <button type="button" className={ITEM} onClick={go('unsaved')}>
+                <button type="button" className={ITEM} onClick={goSheet('unsaved')}>
                   <span>Waiting to sync ({pendingCount})</span>
                   <Icon name="chevron-right" className="text-muted" />
                 </button>
               </li>
             )}
+            <li>
+              <button type="button" className={ITEM} onClick={goSheet('speed')}>
+                <span>Sync, Speed &amp; Diagnostics</span>
+                <Icon name="chevron-right" className="text-muted" />
+              </button>
+            </li>
             {admin && (
               <li>
-                <button type="button" className={ITEM} onClick={go('members')}>
+                <button type="button" className={ITEM} onClick={goSheet('members')}>
                   <span>Admin · People who use Flash</span>
                   <Icon name="chevron-right" className="text-muted" />
                 </button>
               </li>
             )}
             <li>
-              <button type="button" className={`${ITEM} text-danger`} onClick={go('delete')}>
+              <button type="button" className={`${ITEM} text-danger`} onClick={goSheet('delete')}>
                 <span>Delete my account</span>
               </button>
             </li>
@@ -148,7 +232,7 @@ export function Drawer({ onClose }: { onClose: () => void }) {
         </nav>
 
         <footer className="border-t border-line px-4 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] text-xs text-muted">
-          <button type="button" className="text-left underline-offset-2 hover:underline" onClick={go('speed')}>
+          <button type="button" className="text-left underline-offset-2 hover:underline" onClick={goSheet('speed')}>
             {__VERSION_LINE__}
             {__VERSION_CODE__ ? ` · #${__VERSION_CODE__}` : ''}
           </button>

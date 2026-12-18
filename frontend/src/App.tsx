@@ -30,6 +30,7 @@ import { Button, Icon, PullToRefresh, Sheet } from './ui.tsx'
 import { UpdateBar } from './update.ts'
 import { HOME, parseHash, type Tab, type View } from './view.ts'
 import { backAction, closeTop, openSheets, subscribeBack } from './back.ts'
+import { decideSwipe } from './lib/swipe.ts'
 
 const SIGNED_IN = 'flash-demo-signed-in'
 // Sign-out revokes this phone's device token while the login still works (5A, D-122).
@@ -39,7 +40,6 @@ const TABS: [Tab, string, string][] = [
   ['transactions', 'Transactions', 'receipt-text'],
   ['insights', 'Insights', 'trending-up'],
   ['todo', 'To-do', 'list-checks'],
-  ['labels', 'Labels', 'tag'],
 ]
 
 function demoSignedIn(): boolean {
@@ -214,12 +214,14 @@ function inHorizontalScroller(target: EventTarget | null): boolean {
   return false
 }
 
-/** Reliable window-level swipe-left gesture across all tabs (Home, Transactions, Insights,
- *  To-do, Labels) while staying strictly >28 px clear of Android's system gesture edges so
- *  Android 15/16 Predictive Back remains intact (D-168, D-172). */
-function useSwipeOpenDrawer(enabled: boolean, openDrawer: () => void) {
+/** Horizontal swipe navigation across the 4 main tabs + Left Drawer on Home (D-174).
+ *  Swipe left -> next tab; swipe right -> previous tab (or open Left Drawer on Home).
+ *  Stays strictly >28 px clear of Android's outer edges so Predictive Back remains unbroken. */
+function useSwipeNavigation(view: View, modalOpen: boolean, openDrawer: () => void) {
   useEffect(() => {
-    if (!enabled) return
+    if (modalOpen) return
+    const atRoot = view.path.length === 0 && !view.who
+    if (!atRoot) return
     let g: { sx: number; sy: number; lx: number; ly: number; at: number } | null = null
     const down = (e: TouchEvent) => {
       if (e.touches.length !== 1 || inHorizontalScroller(e.target)) {
@@ -227,8 +229,7 @@ function useSwipeOpenDrawer(enabled: boolean, openDrawer: () => void) {
         return
       }
       const t = e.touches[0]
-      const w = window.innerWidth
-      if (!t || t.clientX <= 28 || t.clientX >= w - 28) {
+      if (!t) {
         g = null
         return
       }
@@ -244,15 +245,21 @@ function useSwipeOpenDrawer(enabled: boolean, openDrawer: () => void) {
     const end = (e: TouchEvent) => {
       const s = g
       g = null
-      if (!s) return
+      if (!s || Date.now() - s.at >= 750) return
       const t = e.changedTouches[0]
       const lx = t ? t.clientX : s.lx
       const ly = t ? t.clientY : s.ly
-      const dx = lx - s.sx
-      const dy = ly - s.sy
-      if (dx <= -48 && Math.abs(dx) > Math.abs(dy) * 1.25 && Date.now() - s.at < 750) {
-        openDrawer()
-      }
+      const decision = decideSwipe({
+        tab: view.tab,
+        atRoot,
+        modalOpen,
+        startX: s.sx,
+        viewportWidth: window.innerWidth,
+        dx: lx - s.sx,
+        dy: ly - s.sy,
+      })
+      if (decision.kind === 'drawer') openDrawer()
+      else if (decision.kind === 'tab') navigate({ ...HOME, tab: decision.tab, month: view.month }, 'push')
     }
     window.addEventListener('touchstart', down, { passive: true })
     window.addEventListener('touchmove', move, { passive: true })
@@ -264,7 +271,7 @@ function useSwipeOpenDrawer(enabled: boolean, openDrawer: () => void) {
       window.removeEventListener('touchend', end)
       window.removeEventListener('touchcancel', end)
     }
-  }, [enabled, openDrawer])
+  }, [view.tab, view.month, view.path.length, view.who, modalOpen, openDrawer])
 }
 
 function Shell({
@@ -297,7 +304,7 @@ function Shell({
   }, [load])
   const path: BootPath | null = load.status === 'ready' ? (local ? 'local copy' : 'online') : load.status === 'error' ? 'error screen' : null
   const modalOpen = Boolean(view.sheet || view.txn !== null || view.person || drawerOpen)
-  useSwipeOpenDrawer(!modalOpen, openDrawer)
+  useSwipeNavigation(view, modalOpen, openDrawer)
   const showFab =
     !modalOpen &&
     ((view.tab === 'home' && view.path.length === 0) || (view.tab === 'transactions' && !view.who))
@@ -358,7 +365,7 @@ function Screen({ view }: { view: View }) {
 function Nav({ view }: { view: View }) {
   return (
     <nav className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-surface pb-[env(safe-area-inset-bottom)]" aria-label="Main">
-      <ul className="mx-auto grid max-w-[480px] grid-cols-5">
+      <ul className="mx-auto grid max-w-[480px] grid-cols-4">
         {TABS.map(([tab, name, icon]) => {
           const target: View = { ...HOME, tab, month: view.month }
           const active = view.tab === tab

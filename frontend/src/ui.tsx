@@ -10,7 +10,7 @@ import { canStart, pullDistance, pullState, type PullState } from './pull.ts'
 import { syncLine, useOutbox } from './data/outbox.ts'
 import { expire, useAuth } from './auth.ts'
 import type { Category } from './api/types.ts'
-import { useNav } from './state.tsx'
+import { useApp, useNav } from './state.tsx'
 import { pushBack } from './back.ts'
 
 /** Under the month: "Updated 5 min ago · 3 saved on phone, syncing · 1 not saved", "Updating…",
@@ -136,13 +136,31 @@ export function Money({ paise, credit = false, exact = false, className = '' }: 
   return <span className={`ml-auto shrink-0 whitespace-nowrap tabular-nums ${credit ? 'text-positive' : ''} ${className}`}>{text}</span>
 }
 
+export function MenuButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label="Open menu"
+      className="-ml-2 flex size-11 shrink-0 items-center justify-center rounded-lg text-ink active:bg-press"
+    >
+      <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+        <path d="M4 7h16M4 12h16M4 17h12" />
+      </svg>
+    </button>
+  )
+}
+
 export function Header({ title, back, lead, children }: { title: string; back?: () => void; lead?: ReactNode; children?: ReactNode }) {
+  const { openDrawer } = useApp()
   return (
     <header className="flex min-h-14 items-center gap-2 px-4 pt-2">
-      {back && (
+      {back ? (
         <button type="button" onClick={back} className="-ml-3 flex size-11 shrink-0 items-center justify-center rounded-lg text-accent" aria-label="Back">
           <Icon name="chevron-left" />
         </button>
+      ) : (
+        <MenuButton onClick={openDrawer} />
       )}
       {lead}
       <h1 className="min-w-0 flex-1 truncate text-lg font-semibold">{title}</h1>

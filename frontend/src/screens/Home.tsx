@@ -8,7 +8,7 @@ import { currentMonth, dayKey, monthLabel } from '../lib/dates.ts'
 import { percentOf, rupees } from '../lib/money.ts'
 import { HOME } from '../view.ts'
 import { navigate, useApp, useNav } from '../state.tsx'
-import { Bar, CategoryTile, Empty, Figure, Freshness, Header, Icon, Loaded, Money, MonthSwitcher, Notice, RowButton, Section } from '../ui.tsx'
+import { Bar, CategoryTile, Empty, Figure, Freshness, Header, Icon, Loaded, MenuButton, Money, MonthSwitcher, Notice, RowButton, Section } from '../ui.tsx'
 import { nameOf } from './common.ts'
 import { identifiersText, investedLine, isPersonTxn, monthData, monthTxns, personKey } from './derive.ts'
 import { FirstRun } from './BankSms.tsx'
@@ -23,15 +23,15 @@ export function Home() {
   return (
     <>
       <header className="flex min-h-14 items-center justify-between gap-2 px-4 pt-2">
-        <h1>
-          <Wordmark height={22} />
-        </h1>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <MenuButton onClick={openDrawer} />
+          <h1>
+            <Wordmark height={22} />
+          </h1>
+        </div>
         <div className="flex min-w-0 items-center gap-1">
           <button type="button" onClick={() => open({ sheet: 'speed' })} aria-label={`${__VERSION_LINE__}: speed and sync details`} className="min-h-11 min-w-0 truncate text-right text-xs text-muted">
             {__VERSION_LINE__}
-          </button>
-          <button type="button" onClick={openDrawer} className="flex size-11 shrink-0 items-center justify-center rounded-lg text-muted" aria-label="Menu">
-            <Icon name="ellipsis" />
           </button>
           <button type="button" onClick={signOut} className="-mr-3 flex size-11 shrink-0 items-center justify-center rounded-lg text-muted" aria-label="Sign out">
             <Icon name="log-out" />
