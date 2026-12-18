@@ -208,6 +208,11 @@ export class HttpApi implements Api {
     }
     const json: unknown = await response.json().catch(() => null)
     const detail = (json as { detail?: unknown } | null)?.detail ?? null
-    return { status: response.status, detail, message: response.ok ? '' : errorText(response.status, detail) }
+    return {
+      status: response.status,
+      detail,
+      message: response.ok ? '' : errorText(response.status, detail),
+      ...(response.ok && json !== null ? { body: json } : {}),
+    }
   }
 }

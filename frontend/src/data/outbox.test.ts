@@ -11,12 +11,15 @@ import { putOp, readLocal, readOutbox, wipeLocal } from './local.ts'
 import {
   actions,
   backoffDelay,
+  cancelOrDeleteManualCreate,
+  deleteBillWithLinked,
   discard,
   drain,
   mergedAttachments,
   enqueue,
   markFor,
   markText,
+  pendingManualTxns,
   retry,
   startOutbox,
   stopOutbox,
@@ -55,7 +58,7 @@ const snap = { schema_version: 1, generated_at: '', owner_id: 'owner-a', engine_
   months: [{ month: '2026-11', summary: { spent_paise: 10000 } }], todo: { senders: [], answered: [], merchants: [], unnamed: 0 },
   labels: [], categories: [FOOD] } as unknown as Snapshot
 
-type Mode = 'ok' | 'offline' | 'lose' | 'hang' | { status: number; detail: unknown }
+type Mode = 'ok' | 'offline' | 'lose' | 'hang' | { status: number; detail: unknown } | { status: number; body: unknown }
 
 /** A FAKE server with the Idempotency-Key rule: the same op_id is applied once. */
 function server(snapshot: () => Promise<SnapshotAnswer> = async () => ({ status: 200, etag: '"e"', snapshot: snap, bytes: 1 })) {
@@ -79,9 +82,12 @@ function server(snapshot: () => Promise<SnapshotAnswer> = async () => ({ status:
       if (mode === 'hang') await new Promise<void>((r) => (release = r))
       const done = answers.get(req.op_id)
       if (done) return done
-      if (typeof mode === 'object') return { status: mode.status, detail: mode.detail, message: `TEST ${mode.status}` }
+      if (typeof mode === 'object' && 'detail' in mode) return { status: mode.status, detail: mode.detail, message: `TEST ${mode.status}` }
       applied.push(`${req.method} ${req.path}`)
-      const answer = { status: 200, detail: null, message: '' }
+      const answer: SendAnswer =
+        typeof mode === 'object' && 'body' in mode
+          ? { status: mode.status, detail: null, message: '', body: mode.body }
+          : { status: 200, detail: null, message: '' }
       answers.set(req.op_id, answer)
       if (mode === 'lose') throw new ApiError(0, 'Could not reach the server.') // applied, answer lost
       return answer
@@ -382,4 +388,108 @@ test('D-185: mergedAttachments projects pending inline manual bills, patches, an
   assert.equal(out[0].local_ref_key, 'ref-abc')
   assert.equal(out[0].pendingAmountPaise, 69_300)
   assert.equal(out[1].id, 6)
+})
+
+const manualBill = (name = 'Test Bakery') =>
+  actions.createManualTxn({
+    direction: 'debit',
+    amount_paise: 12_500,
+    counterparty: name,
+    txn_time_utc: '2026-12-18T10:00:00Z',
+    category: 'food_drinks',
+    label_id: null,
+    channel: 'cash',
+    attachment: { label: 'Receipt', merchant_note: name, local_ref_key: 'fake-ref-1' },
+  })
+
+test('D-189: deleting a pending manual bill cancels POST /transactions with zero network calls', async () => {
+  const s = server()
+  await startData(s.api, 'owner-a', 'user-a')
+  await startOutbox(s.api)
+  // Put an offline failure first or cancel before drain starts: enqueue while paused via offline mode.
+  s.next('offline')
+  const created = await enqueue(manualBill('Test Coffee'))
+  await drain()
+  assert.equal(created.state, 'pending')
+  assert.equal(pendingManualTxns(syncState().ops, [FOOD], []).length, 1)
+  assert.equal(mergedAttachments([], syncState().ops).length, 1)
+
+  await deleteBillWithLinked(mergedAttachments([], syncState().ops)[0], undefined, 'Test Coffee')
+  assert.deepEqual(syncState().ops, [])
+  assert.deepEqual(await readOutbox(), [])
+  assert.deepEqual(s.applied, [])
+  assert.equal(pendingManualTxns(syncState().ops, [FOOD], []).length, 0)
+  assert.equal(mergedAttachments([], syncState().ops).length, 0)
+})
+
+test('D-189: deleting an in-flight manual bill hides it at once and chains DELETE on the resolved server id', async () => {
+  const applied: string[] = []
+  let markStarted = () => {}
+  const started = new Promise<void>((r) => (markStarted = r))
+  let releaseCreate = () => {}
+  const gate = new Promise<void>((r) => (releaseCreate = r))
+  const api: Api = {
+    ...server().api,
+    async send(req) {
+      if (req.method === 'POST' && req.path === '/transactions') {
+        markStarted()
+        await gate
+        applied.push('POST /transactions')
+        return { status: 201, detail: null, message: '', body: { result: { id: 777, manual: true } } }
+      }
+      applied.push(`${req.method} ${req.path}`)
+      return { status: 200, detail: null, message: '', body: { result: { id: 777 } } }
+    },
+  }
+  await startData(api, 'owner-a', 'user-a')
+  await startOutbox(api)
+
+  const created = await enqueue(manualBill('Test Hardware'))
+  const inflight = drain()
+  await started
+  assert.equal(syncState().ops[0]?.state, 'sending')
+
+  await cancelOrDeleteManualCreate(created.seq, 'Test Hardware')
+  // Immediately vanished from both Bills and Transactions while POST is still in-flight.
+  assert.equal(pendingManualTxns(syncState().ops, [FOOD], []).length, 0)
+  assert.equal(mergedAttachments([], syncState().ops).length, 0)
+
+  releaseCreate()
+  await inflight
+  assert.deepEqual(applied, ['POST /transactions', 'DELETE /transactions/777'])
+  assert.equal(syncState().ops.filter((o) => o.method === 'POST').length, 0)
+})
+
+test('D-189: deleting a just-confirmed manual bill uses its resolved server id before snapshot sweep', async () => {
+  const s = server()
+  await startData(s.api, 'owner-a', 'user-a')
+  await startOutbox(s.api)
+  s.next({ status: 201, body: { result: { id: 888, manual: true } } }, 'ok')
+
+  const created = await enqueue(manualBill('Test Pharmacy'))
+  await drain()
+  assert.equal(created.state, 'confirmed')
+
+  await cancelOrDeleteManualCreate(created.seq, 'Test Pharmacy')
+  await drain()
+  assert.deepEqual(s.applied, ['POST /transactions', 'DELETE /transactions/888'])
+})
+
+test('D-189: post-sync delete removes manual payment + bill, but only attachment for bank transactions', async () => {
+  const s = server()
+  await startData(s.api, 'owner-a', 'user-a')
+  await startOutbox(s.api)
+
+  // Manual txn: queue a pending extra attachment while offline, then delete the bill -> cancels pending attach & deletes txn.
+  s.next('offline', 'ok', 'ok')
+  await enqueue(actions.createAttachment(55, 'Test Manual', { label: 'Receipt' }))
+  await drain()
+  await deleteBillWithLinked({ id: 10, transaction_id: 55 }, txn(55, { manual: true }), 'Test Manual')
+  await drain()
+  assert.deepEqual(s.applied, ['DELETE /transactions/55'])
+
+  // Auto-captured bank txn: deletes only the attachment, never the transaction.
+  await deleteBillWithLinked({ id: 11, transaction_id: 99 }, txn(99, { manual: false }), 'Test Bank')
+  await drain()
+  assert.deepEqual(s.applied, ['DELETE /transactions/55', 'DELETE /attachments/11'])
 })

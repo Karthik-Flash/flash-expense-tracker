@@ -53,8 +53,9 @@ const op = (over: Partial<SendRequest> = {}): SendRequest => ({
 })
 
 test('an owner action: token, Idempotency-Key, path, body; defer only when asked', async () => {
-  const { api, calls } = stub(200, { result: {}, recompute: { status: 'done', run: 1 } })
-  assert.deepEqual(await api.send(op(), signal), { status: 200, detail: null, message: '' })
+  const payload = { result: {}, recompute: { status: 'done', run: 1 } }
+  const { api, calls } = stub(200, payload)
+  assert.deepEqual(await api.send(op(), signal), { status: 200, detail: null, message: '', body: payload })
   const headers = calls[0].init.headers as Record<string, string>
   assert.equal(calls[0].url, 'https://api.test/api/v1/senders/s_ab%2Fc')
   assert.equal(calls[0].init.method, 'PUT')

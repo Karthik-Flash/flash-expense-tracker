@@ -120,7 +120,36 @@ let current: AbortController | null = null
 let retryTimer: ReturnType<typeof setTimeout> | undefined
 let stopWatching = () => {}
 let lastSendAt = 0
+let lastSeq = 0
+/** Manual create ops (`POST /transactions`) canceled while `sending` (or `confirmed` awaiting delete). */
+const canceledCreateSeqs = new Set<number>()
+/** Server-assigned transaction ids for confirmed `POST /transactions` ops (keyed by local `op.seq`). */
+const resolvedCreateIds = new Map<number, number>()
 const listeners = new Set<() => void>()
+
+function createdTxnId(body: unknown): number | null {
+  const id = (body as { result?: { id?: unknown }; id?: unknown } | null)?.result?.id ?? (body as { id?: unknown } | null)?.id
+  return typeof id === 'number' && Number.isFinite(id) && id > 0 ? id : null
+}
+
+function makeOp(change: NewOp): Op {
+  lastSeq = Math.max(lastSeq, ...sync.ops.map((o) => o.seq)) + 1
+  return {
+    ...change,
+    seq: lastSeq,
+    op_id: crypto.randomUUID(),
+    created_at: new Date().toISOString(),
+    state: 'pending',
+    attempts: 0,
+    last_error: '',
+    key_reused: false,
+    confirmed_at: null,
+    v: OP_VERSION,
+    message: '',
+    last_attempt_at: null,
+    unreachable: null,
+  }
+}
 
 const isOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false
 /** After the first paint in a browser; at once elsewhere (tests). */
@@ -169,6 +198,7 @@ export async function startOutbox(client: Api, refresh_: () => Promise<boolean> 
     if (op.state === 'sending') op.state = 'pending' // closed while sending; the key makes a resend safe
     if (old || stored[i].state === 'sending') await save(op)
   }
+  lastSeq = Math.max(0, ...ops.map((o) => o.seq))
   publish({ ops })
   stopWatching = watch()
   afterPaint(() => void drain())
@@ -182,7 +212,10 @@ export function stopOutbox(): void {
   stopWatching()
   stopWatching = () => {}
   failures = 0
+  lastSeq = 0
   confirmedAsk.clear()
+  canceledCreateSeqs.clear()
+  resolvedCreateIds.clear()
   sync = EMPTY
   for (const listener of listeners) listener()
 }
@@ -201,7 +234,12 @@ function sweep(): void {
   const covered = sync.ops.filter((o) => o.state === 'confirmed' && appliedAsk > (confirmedAsk.get(o.seq) ?? 0))
   const done = covered.filter((o) => now - (o.confirmed_at ?? 0) >= timing.syncedMs)
   if (done.length) {
-    for (const op of done) void safe(() => deleteOp(op.seq))
+    for (const op of done) {
+      confirmedAsk.delete(op.seq)
+      canceledCreateSeqs.delete(op.seq)
+      resolvedCreateIds.delete(op.seq)
+      void safe(() => deleteOp(op.seq))
+    }
     publish({ ops: sync.ops.filter((o) => !done.includes(o)) })
   }
   if (done.length < covered.length) {
@@ -245,21 +283,7 @@ function watch(): () => void {
 
 /** Save a new action and start sending at once. Online or offline, the same path. */
 export async function enqueue(change: NewOp): Promise<Op> {
-  const op: Op = {
-    ...change,
-    seq: Math.max(0, ...sync.ops.map((o) => o.seq)) + 1,
-    op_id: crypto.randomUUID(),
-    created_at: new Date().toISOString(),
-    state: 'pending',
-    attempts: 0,
-    last_error: '',
-    key_reused: false,
-    confirmed_at: null,
-    v: OP_VERSION,
-    message: '',
-    last_attempt_at: null,
-    unreachable: null,
-  }
+  const op = makeOp(change)
   publish({ ops: [...sync.ops, op] })
   await save(op)
   void drain()
@@ -290,7 +314,7 @@ export function drain(): Promise<void> {
   return running
 }
 
-type Outcome = { kind: 'ok' } | { kind: 'retry' | 'failed' | 'sign-in'; code: SyncCode; message: string; reused?: boolean }
+type Outcome = { kind: 'ok'; body?: unknown } | { kind: 'retry' | 'failed' | 'sign-in'; code: SyncCode; message: string; reused?: boolean }
 
 /** Wait, then drain again: 5 s, 15 s, 60 s, then every 5 min (sooner while visible). */
 function later(code: string, message = ''): void {
@@ -327,6 +351,28 @@ async function pass(): Promise<void> {
       sent += 1
       const at = Date.now()
       if (outcome.kind === 'ok') {
+        const isManualCreate = op.method === 'POST' && op.path === '/transactions'
+        const newId = isManualCreate ? createdTxnId(outcome.body) : null
+        if (isManualCreate && canceledCreateSeqs.has(op.seq)) {
+          // Owner deleted the manual bill while its POST was in-flight: drop the create and
+          // chain DELETE against the resolved server id before the snapshot refreshes (D-189).
+          canceledCreateSeqs.delete(op.seq)
+          confirmedAsk.delete(op.seq)
+          const remaining = sync.ops.filter((o) => o.seq !== op!.seq)
+          let chained: Op | null = null
+          if (newId !== null) {
+            chained = makeOp(actions.deleteManualTxn({ id: newId }, op.item))
+            remaining.push(chained)
+          }
+          confirmed += 1
+          failures = 0
+          clearTimeout(retryTimer)
+          publish({ ops: remaining, nextAttemptAt: null, lastError: '', lastAttempt: { at, result: 'ok' }, lastSuccess: at })
+          await safe(() => deleteOp(op!.seq))
+          if (chained) await save(chained)
+          continue
+        }
+        if (isManualCreate && newId !== null) resolvedCreateIds.set(op.seq, newId)
         Object.assign(op, { state: 'confirmed', confirmed_at: at, last_error: '', message: '', unreachable: null })
         confirmedAsk.set(op.seq, asksSoFar())
         confirmed += 1
@@ -334,6 +380,14 @@ async function pass(): Promise<void> {
         clearTimeout(retryTimer)
         publish({ nextAttemptAt: null, lastError: '', lastAttempt: { at, result: 'ok' }, lastSuccess: at })
         await save(op)
+        continue
+      }
+      if (op.method === 'POST' && op.path === '/transactions' && canceledCreateSeqs.has(op.seq)) {
+        // Canceled in-flight create did not succeed: discard cleanly without retrying.
+        canceledCreateSeqs.delete(op.seq)
+        confirmedAsk.delete(op.seq)
+        publish({ ops: sync.ops.filter((o) => o.seq !== op!.seq) })
+        await safe(() => deleteOp(op.seq))
         continue
       }
       let code = outcome.code
@@ -390,7 +444,7 @@ async function sendOnce(op: Op, defer: boolean): Promise<Outcome> {
       answer = await client.send(request, controller.signal)
       if (answer.status === 401 || answer.status === 403) return { kind: 'sign-in', code: 'needs_sign_in', message: words(answer) }
     }
-    if (answer.status >= 200 && answer.status < 300) return { kind: 'ok' }
+    if (answer.status >= 200 && answer.status < 300) return { kind: 'ok', body: answer.body }
     if (answer.status === 409 && answer.detail === 'in_progress') return { kind: 'retry', code: 'timeout', message: '' }
     if (answer.status >= 500) return { kind: 'retry', code: 'server_error', message: words(answer) }
     if (answer.status === 409) return { kind: 'failed', code: 'needs_choice', message: words(answer) }
@@ -439,8 +493,87 @@ export async function retry(op: Op): Promise<void> {
 export async function discard(op: Op): Promise<void> {
   const mine = sync.ops.find((o) => o.seq === op.seq)
   if (!mine || mine.state !== 'failed') return
+  canceledCreateSeqs.delete(mine.seq)
+  resolvedCreateIds.delete(mine.seq)
   publish({ ops: sync.ops.filter((o) => o !== mine) })
   await safe(() => deleteOp(mine.seq))
+}
+
+/** Cancel or delete an optimistic manual transaction (`POST /transactions`) by its local `op.seq`.
+ *  - `pending` / `failed`: removed in-place without touching the network.
+ *  - `sending`: hidden immediately; when the in-flight POST returns a server id, `DELETE /transactions/{id}`
+ *    is chained automatically inside the same drain pass so the row never resurfaces.
+ *  - `confirmed`: hidden immediately; if its server id was captured, enqueues `DELETE /transactions/{id}`. */
+export async function cancelOrDeleteManualCreate(createSeq: number, label: string): Promise<void> {
+  const mine = sync.ops.find((o) => o.seq === createSeq && o.method === 'POST' && o.path === '/transactions')
+  if (!mine) {
+    const resolved = resolvedCreateIds.get(createSeq)
+    if (resolved !== undefined) {
+      resolvedCreateIds.delete(createSeq)
+      await enqueue(actions.deleteManualTxn({ id: resolved }, label))
+    }
+    return
+  }
+  if (mine.state === 'pending' || mine.state === 'failed') {
+    canceledCreateSeqs.delete(createSeq)
+    resolvedCreateIds.delete(createSeq)
+    publish({ ops: sync.ops.filter((o) => o.seq !== createSeq) })
+    await safe(() => deleteOp(createSeq))
+    return
+  }
+  if (mine.state === 'sending') {
+    canceledCreateSeqs.add(createSeq)
+    publish()
+    return
+  }
+  // confirmed: remove local placeholder and delete the resolved server row if known.
+  const resolved = resolvedCreateIds.get(createSeq)
+  canceledCreateSeqs.delete(createSeq)
+  resolvedCreateIds.delete(createSeq)
+  confirmedAsk.delete(createSeq)
+  publish({ ops: sync.ops.filter((o) => o.seq !== createSeq) })
+  await safe(() => deleteOp(createSeq))
+  if (resolved !== undefined) {
+    await enqueue(actions.deleteManualTxn({ id: resolved }, label))
+  }
+}
+
+/** Drop any unsent attachment ops targeting `txnId` before deleting its parent manual transaction. */
+export async function cancelPendingAttachmentsForTxn(txnId: number): Promise<void> {
+  const prefix = `/transactions/${txnId}/attachments`
+  const drop = sync.ops.filter((o) => o.method === 'POST' && o.path === prefix && (o.state === 'pending' || o.state === 'failed'))
+  if (!drop.length) return
+  const dropSeqs = new Set(drop.map((o) => o.seq))
+  publish({ ops: sync.ops.filter((o) => !dropSeqs.has(o.seq)) })
+  for (const op of drop) await safe(() => deleteOp(op.seq))
+}
+
+/** Delete a bill from Bills & Warranties (D-189):
+ *  - Manual transaction (or unsynced inline manual bill): deletes both the bill and its manual
+ *    transaction (canceling an unsent create or chaining DELETE on an in-flight create).
+ *  - Auto-captured bank/UPI transaction: removes only the attachment, preserving the bank record. */
+export async function deleteBillWithLinked(
+  att: Pick<OptimisticAttachment, 'id' | 'transaction_id' | 'pendingOp'>,
+  txn: Pick<Txn, 'id' | 'manual'> | undefined,
+  title: string,
+): Promise<void> {
+  if (att.transaction_id < 0) {
+    await cancelOrDeleteManualCreate(-att.transaction_id, title)
+    return
+  }
+  if (txn?.manual) {
+    await cancelPendingAttachmentsForTxn(txn.id)
+    await enqueue(actions.deleteManualTxn(txn, title))
+    return
+  }
+  if (att.id < 0 && att.pendingOp) {
+    if (att.pendingOp.state === 'pending') await undo(att.pendingOp)
+    else if (att.pendingOp.state === 'failed') await discard(att.pendingOp)
+    return
+  }
+  if (att.id > 0) {
+    await enqueue(actions.deleteAttachment(att.id, title))
+  }
 }
 
 /** Before an update reload: wait (at most `maxMs`) for an action being sent. */
@@ -988,7 +1121,7 @@ export function pendingManualTxns(ops: Op[], categories: Category[], labels: Lab
   const labelNames = new Map(labels.map((l) => [l.id, l.name]))
   const out: { txn: Txn; op: Op }[] = []
   for (const op of ops) {
-    if (op.method !== 'POST' || op.path !== '/transactions' || op.state === 'failed') continue
+    if (op.method !== 'POST' || op.path !== '/transactions' || op.state === 'failed' || canceledCreateSeqs.has(op.seq)) continue
     const b = op.body as {
       direction: 'debit' | 'credit'
       amount_paise: number
@@ -1070,6 +1203,7 @@ export function mergedAttachments(server: readonly Attachment[] | undefined, ops
     if (op.method !== 'POST') continue
     const isFailed = op.state === 'failed'
     if (op.path === '/transactions') {
+      if (canceledCreateSeqs.has(op.seq)) continue
       const b = op.body as {
         amount_paise?: number
         counterparty?: string | null

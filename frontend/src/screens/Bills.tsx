@@ -1,7 +1,7 @@
 import { useState } from 'react'
 
 import type { Attachment, AttachmentLineItem, Txn } from '../api/types.ts'
-import { actions, discard, enqueue, mergedAttachments, retry, useOutbox } from '../data/outbox.ts'
+import { actions, deleteBillWithLinked, discard, enqueue, mergedAttachments, retry, useOutbox } from '../data/outbox.ts'
 import { useSnapshot } from '../data/store.ts'
 import {
   addDaysIso,
@@ -62,6 +62,7 @@ export function BillsSheet({ onClose }: { onClose: () => void }) {
   const [pickingTxn, setPickingTxn] = useState(false)
   const [txnQuery, setTxnQuery] = useState('')
   const [attachingTxn, setAttachingTxn] = useState<Txn | null>(null)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null)
 
   const unattachedDebits = (snap?.transactions ?? [])
     .filter((t) => t.direction === 'debit' && t.role !== 'ignored' && t.role !== 'duplicate' && !attachedTxnIds.has(t.id))
@@ -292,6 +293,14 @@ export function BillsSheet({ onClose }: { onClose: () => void }) {
               const isFoodBill = txn?.category === 'food_drinks'
               const itemNoun = isFoodBill ? (itemCount === 1 ? 'dish' : 'dishes') : itemCount === 1 ? 'item' : 'items'
               const hasPhoto = Boolean(att.local_ref_key || att.has_file)
+              const isManualBill = att.transaction_id < 0 || Boolean(txn?.manual)
+              const canDelete =
+                !att.failed &&
+                (att.id > 0 ||
+                  att.transaction_id < 0 ||
+                  att.pendingOp?.state === 'pending' ||
+                  Boolean(txn?.manual))
+              const confirmingDelete = confirmDeleteId === att.id
               return (
                 <li
                   key={att.id}
@@ -414,18 +423,38 @@ export function BillsSheet({ onClose }: { onClose: () => void }) {
                         Payment
                       </button>
                     )}
-                    {att.id > 0 && (
-                      <button
-                        type="button"
-                        className="min-h-9 px-2 text-xs font-medium text-danger"
-                        onClick={() => {
-                          if (att.local_ref_key) void deleteLocalBillRef(att.local_ref_key)
-                          void enqueue(actions.deleteAttachment(att.id, title))
-                        }}
-                      >
-                        Delete
-                      </button>
-                    )}
+                    {canDelete &&
+                      (confirmingDelete ? (
+                        <div className="flex w-full flex-wrap items-center justify-end gap-1.5 border-t border-line pt-2">
+                          <button
+                            type="button"
+                            className={PILL}
+                            onClick={() => setConfirmDeleteId(null)}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            className="min-h-9 rounded-full bg-danger px-3.5 text-xs font-semibold text-white active:opacity-90"
+                            onClick={() => {
+                              setConfirmDeleteId(null)
+                              if (editing?.id === att.id) setEditing(null)
+                              if (att.local_ref_key) void deleteLocalBillRef(att.local_ref_key)
+                              void deleteBillWithLinked(att, txn, title)
+                            }}
+                          >
+                            {isManualBill ? 'Delete bill & payment' : 'Remove bill attachment'}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="min-h-9 px-2 text-xs font-medium text-danger"
+                          onClick={() => setConfirmDeleteId(att.id)}
+                        >
+                          {isManualBill ? 'Delete' : 'Remove bill'}
+                        </button>
+                      ))}
                   </div>
                 </li>
               )

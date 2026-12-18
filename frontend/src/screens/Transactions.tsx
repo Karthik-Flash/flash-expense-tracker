@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 
 import type { CreditAnswer, Sender, Txn } from '../api/types.ts'
-import { actions, creditMark, deletedTxnIds, discard, enqueue, isStuck, markFor, markText, mergedAttachments, pendingManualTxns, personMark, retry, senderMark, shownName, STUCK_MS, timing, undo, useOutbox, waitingLabels, type Op } from '../data/outbox.ts'
+import { actions, cancelOrDeleteManualCreate, creditMark, deletedTxnIds, discard, enqueue, isStuck, markFor, markText, mergedAttachments, pendingManualTxns, personMark, retry, senderMark, shownName, STUCK_MS, timing, undo, useOutbox, waitingLabels, type Op } from '../data/outbox.ts'
 import { OpSheet } from './Sync.tsx'
 import { usePeople, useSnapshot } from '../data/store.ts'
 import { currentMonth, dayKey, dayLabel, fullLabel, today, txnClockTime } from '../lib/dates.ts'
@@ -362,7 +362,12 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
                   for (const b of txnBills) {
                     if (b.local_ref_key) void deleteLocalBillRef(b.local_ref_key)
                   }
-                  save(actions.deleteManualTxn(txn, item))
+                  if (txn.id < 0) {
+                    void cancelOrDeleteManualCreate(-txn.id, item)
+                    onClose()
+                  } else {
+                    save(actions.deleteManualTxn(txn, item))
+                  }
                 }}
               >
                 Delete manual payment
