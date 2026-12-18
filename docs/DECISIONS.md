@@ -2418,3 +2418,61 @@ UpgradePhase 3 (`0022_bill_splits.py`):
   text, `frontend/public/pay.html` + `frontend/vercel.json` serves a standalone ~2.5 KB static
   UPI payment card on Vercel CDN (zero React bundle, zero auth, zero backend/Render calls) with
   strict regex validation of `pa` and `am`, primary `upi://pay` button, and Copy UPI ID fallback.
+
+## D-174 Left Pro Hub drawer, 4-tab bottom bar, and horizontal swipe navigation (2026-12-18)
+
+UpgradePhase 3.1 navigation overhaul (`Drawer.tsx`, `App.tsx`, `lib/swipe.ts`):
+- **Left-side Pro Hub drawer:** Moves the slide-out drawer from right to left, anchored by a
+  consistent top-left menu button on every primary tab (`Home`, `Transactions`, `Insights`,
+  `To-do`) and structured into three sections ready for Phase 4 & Flash Pro: **Tools**
+  (`Splits & People` with live `₹X owed` pill, `Labels & Trips`, `Bills & Warranties` placeholder,
+  `Export Data`), **Capture & Accounts** (`Auto-Capture` with live status dot, `Your Accounts &
+  UPI ID`), and **App** (`Settings`, `Privacy`, `Sync & Diagnostics`, `Speed`, `Admin`, version
+  footer, `Sign out`).
+- **4-tab bottom navigation:** Streamlines the bottom bar to `Home` · `Transactions` · `Insights`
+  · `To-do` (`grid-cols-4`), keeping `Labels & Trips` reachable from the Left Drawer and the
+  `Transactions` label filter without dropping any existing routes or hashes.
+- **Conflict-free horizontal swipe navigation (`lib/swipe.ts`):** Swipe left advances through the
+  4 tabs (`Home → Transactions → Insights → To-do`); swipe right steps back (`To-do → Insights →
+  Transactions → Home`); swipe right on `Home` opens the Left Drawer. Requires clear horizontal
+  intent (`|dx| > 55 px`, `|dx| > 1.5 * |dy|`), ignores touches starting within `28 px` of screen
+  edges (preserving Android 15/16 Predictive Back), ignores horizontal scroll containers and form
+  controls, and disables when any sheet/drawer is open (`pushBack()` closes the drawer first).
+
+## D-175 Clean 3-tap Split UI, masked-VPA filtering, and beautified WhatsApp cards (2026-12-18)
+
+UpgradePhase 3.1 bill-splitting UX polish (`lib/splits.ts`, `screens/Split.tsx`):
+- **Strict masked-VPA filtering:** `isCleanHumanName()` and `suggestSplitParticipants()` exclude
+  raw masked VPAs (`*0008@ybl`), bare `@` handles, and pure phone numbers from both suggested
+  participant chips and pre-filled split titles (`cleanSplitTitle()`). Only clean human names
+  appear as quick-pick chips (prioritising friends/family and recently split participants).
+- **3-tap Split sheet with exact-paise rebalancing:** Adds segmented `Equal | Exact ₹ | Itemized`
+  modes, initials avatars on chips and participant rows, per-person locked-amount editing via
+  `rebalanceLockedShares()` (redistributing unlocked shares in exact integer paise), and a sticky
+  bottom Save + WhatsApp share bar with per-friend DM nudge buttons.
+- **Readable WhatsApp breakdown & DM cards:** Formats group shares as `*<Title>* — ₹<Total>` with
+  bulleted `•` participant lines, `✅` for settled/paid shares, clickable `/pay` link, and
+  `UPI ID:` fallback only when `upi_vpa` is configured.
+
+## D-176 Pan-India Zero-ML Auto-Categorisation Engine (`categorise-2.0.0`, shared Python + Kotlin) (2026-12-18)
+
+UpgradePhase 3.1 categorisation upgrade (`shared/rules/categorise_v2.json`, `categorise_v2.py`,
+`categorise.py`, `CategoryEngine.kt`):
+- **Single-source-of-truth Pan-India rulebook:** `shared/rules/categorise_v2.json` (synced via
+  `scripts/sync_rules.py` to `backend/app/engine/shared/` and
+  `mobile/android/app/src/main/assets/rules/`) bundles 1,166 Pan-India brand entries across all
+  spending categories, 776 weighted commerce & regional Indian stems, 36 Indian-name-safe prefix
+  stems, stop-words (`enterprises`, `traders`, `solutions`, etc.), Business QR handle guards
+  (`paytmqr*`, `bharatpe.*`, `q*@ybl`, `*@okbiz*`, `pinelabs.*`), and consumer P2P handle lists.
+- **6-layer deterministic scoring pipeline:** Layer 0 owner overrides (`OWNER_txn`, `OWNER_party`,
+  local `merchant_cache`) ALWAYS win and are never overwritten; Layer 1 strips gateway prefixes
+  only with safe separator boundaries and trailing store numbers; Layer 2 matches longest/sub-brand
+  Pan-India brands (`SWIGGY INSTAMART → groceries` outranking umbrella `swiggy`); Layer 3 scores
+  weighted stems requiring `score >= 3` and `margin >= 2` (ties abstain cleanly with `KW_conflict`);
+  Layer 4 enforces Business QR vs Consumer P2P (a human-named `paytmqr*` or `*@okbiz*` merchant is
+  NEVER misclassified as `People`) and channel/structural signals (ATM, FASTag, BBPS, autopay);
+  Layer 5 emits structured `confidence` (`high` | `medium` | `low`) and optional top `suggested`
+  category so Android `Notify.kt` shows instant offline categories and `QuickCategoriseActivity.kt`
+  pre-highlights the #1 likely chip without forcing an unverified category.
+- **100% Python ↔ Kotlin parity:** Verified on every build by both `test_categorise_v2.py` and
+  `CategoryEngineTest.kt` against the shared 126-case corpus `backend/tests/fixtures/categorise_v2.json`.
