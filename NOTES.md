@@ -6,7 +6,18 @@ Status, open items and where things are. Updated after every task. The commands 
 
 ## Status
 
-**UpgradePhase 4 + P0 Fixes implemented on `feat/phase4-p0-fixes-split-ux-bills-ocr`** (18 Dec 2026):
+**UpgradePhase 4.1 implemented on `fix/phase4.1-ocr-bills-fab-cleanup-docs`** (18 Dec 2026):
+Fixed 3 Galaxy A55 receipt-OCR bugs (D-181: ML Kit `OcrLine` bounding-box horizontal row
+reconstruction in `ReceiptParser.kt` + `ReceiptOcrPlugin.kt`, strict currency/decimal amount
+extraction blocking policy durations like `7 days`/`10 days` and discounts/invoice numbers,
+OS/Explorer UI chrome filtering + header prominence scoring for merchant extraction, and
+on-device `CategoryEngine` `suggested_category` prefill in `AddTxn.tsx`), added a dedicated
+bottom-right **`+` FAB** inside `Bills & Warranties` (`Bills.tsx`) with 2-option Scan/Attach
+sheet and bill-focused `AddTxn.tsx` (`Add payment or bill`), cleaned stale Vite dist folders
+and temp scratch files (freed 2.18 MB), and refreshed architecture + "where to edit" docs
+(`docs/FILE_MAP.md`, `README.md`, `CLAUDE.md`, `Flashexpensetracker_Explained.md`).
+
+**UpgradePhase 4 + P0 Fixes merged to `main`** (18 Dec 2026):
 Fixed two Galaxy A55 P0 bugs (D-177: full-width `QuickCategoriseActivity` bottom sheet configured
 after `setContentView()` with nav-bar insets + race-safe `SmsQueue.markUploaded()` quick-action
 promotion and non-poisoning `/ingest/actions` 404 handling so one-tap `Paid back` sticks across
@@ -82,7 +93,7 @@ Tags: `phase-5-done`, `phase-5-final`, `phase-5-wrapped`.
 
 Engine versions: `hdfc-1.3.0`, `sbi-1.1.0`, `generic-1.1.0`, `notif-1.0.0`, `stmt-hdfc-1.1.0`,
 `merchant-1.2.0`, `reconcile-1.8.0`, `categorise-2.0.0`. Alembic head: `0023`. Decisions:
-D-001 to D-180 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
+D-001 to D-181 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
 [CHANGELOG.md](CHANGELOG.md). The per-task log of Phases 0 to 5 is in git history (tag
 `phase-5-final`).
 
@@ -90,6 +101,7 @@ D-001 to D-180 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
 
 | What | Where |
 | --- | --- |
+| Quick "If you want to edit X, open this file" map | [docs/FILE_MAP.md](docs/FILE_MAP.md) |
 | How it all works, file by file | [Flashexpensetracker_Explained.md](Flashexpensetracker_Explained.md) |
 | Owner and developer commands, deploy steps, test plan | [docs/operations.md](docs/operations.md) |
 | Why each choice was made | [docs/DECISIONS.md](docs/DECISIONS.md) |
@@ -145,10 +157,11 @@ at all: iOS, screen readers.
 
 Engine and data:
 
-- categorise-1.4.0's effect on the real data is unmeasured until `category-diff` runs on
-  it; the dictionary is curated by hand (640 entries) and will need additions.
-- The HDFC alerts that only showed on the October statement (about Rs 15,700) were never
-  stored as SMS; `sender-survey --contains HDFC` looks for a missing sender code.
+- `categorise-2.0.0` (1,166 Indian brands, 776 weighted stems, Business QR vs Consumer VPA guard)
+  runs identically in Python and Kotlin; add new regional brands or stems in
+  `shared/rules/categorise_v2.json` and run `scripts/sync_rules.py`.
+- Legacy pre-Phase-1 `raw_messages` rows remain untouched for historical statements/XML; all
+  phone SMS/notification capture uses zero-raw-text `ingest_events` (`0020` + `0021`).
 - "Leave as is" flags, display names and answered times are not in the owner export; a
   restore from an owner export asks those questions again.
 - The unticked "merged refund" check (D-064): settle it with a statement month that has a
@@ -172,6 +185,7 @@ Platform and tooling:
   they are in [docs/operations.md](docs/operations.md), "Links" (a code comment, left for
   Phase 6 because the wrap-up changed no code).
 
-Known limits: HDFC and SBI parsers (other banks generic), INR only; the card bill pair rule
-waits for credit card SMS; the server sleeps when idle (about a minute to wake; the phone
-copy covers it, D-112); Starlette's httpx warning is accepted (D-010).
+Known limits: 25+ Indian banks via declarative sender/template rules + generic fallback + 12
+UPI/bank notification apps, INR only; the card bill pair rule waits for credit card SMS; the
+server sleeps when idle (about a minute to wake; instant local notifications & phone cache cover
+it, D-112, D-162); Starlette's httpx warning is accepted (D-010).

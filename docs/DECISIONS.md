@@ -2543,3 +2543,23 @@ UpgradePhase 4 Android & Frontend (`ReceiptOcrPlugin.kt`, `ReceiptParser.kt`, `S
 - Activates **`Bills & Warranties`** (`?bills`) in the Left Pro Hub Drawer (`Expiring` |
   `Warranties` | `All`), adds **`Scan receipt`** prefill to `+ Add` (`AddTxn.tsx`), **`Attach bill /
   warranty`** presets inside `TxnSheet`, and dismissible expiring bill cards in `Todo.tsx`.
+
+## D-181 Spatial OCR row reconstruction, receipt auto-categorisation, and Bills `+` FAB (2026-12-18)
+
+UpgradePhase 4.1 (`ReceiptParser.kt`, `ReceiptOcrPlugin.kt`, `AddTxn.tsx`, `Bills.tsx`, `docs/FILE_MAP.md`):
+- **Bounding-box horizontal row reconstruction:** `ReceiptOcrPlugin` passes ML Kit `Text.Line`
+  bounding boxes (`OcrLine`) to `ReceiptParser.parseLines()`, clustering lines whose vertical
+  centers overlap within `0.6 * medianLineHeight` left-to-right so two-column Indian invoice rows
+  (`TOTAL AMOUNT` + `Rs.1,599.50`, `GRAND TOTAL` + `Rs.2,499.00`) rejoin cleanly.
+- **Strict amount & merchant hardening:** Excludes policy/return/warranty durations (`7 days`,
+  `10 days`, `6 months`, `1 year`), invoice numbers, GSTIN, phones, pincodes, quantities,
+  percentages, and negative discounts from totals; never falls back to a bare integer from prose.
+  Filters OS/Explorer/gallery UI chrome (`Preview`, `Search scratch`, `File`, `View`, etc.) and
+  scores prominent merchant header lines above the item table/divider.
+- **On-device receipt auto-category prefill:** `ReceiptOcrPlugin` runs `CategoryEngine`
+  (`categorise-2.0.0`, `extraBusiness = true`) locally on extracted merchant/item lines and
+  returns `suggested_category`; `AddTxn.tsx` auto-selects it unless the user already edited the
+  category dropdown.
+- **Dedicated `Bills & Warranties` `+` FAB:** Adds a bottom-right `+` button inside `BillsSheet`
+  with a 2-option action sheet (**Scan / add new bill & expense** opening bill-focused
+  `AddTxnSheet`, or **Attach to existing payment** via searchable unattached-debit picker).
