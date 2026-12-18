@@ -10,6 +10,7 @@ import android.provider.MediaStore
 import android.util.Base64
 import androidx.activity.result.ActivityResult
 import androidx.core.content.FileProvider
+import app.flashexpense.android.parser.OcrLine
 import app.flashexpense.android.parser.ReceiptParser
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -122,7 +123,33 @@ class ReceiptOcrPlugin : Plugin() {
 
             recognizer.process(input)
                 .addOnSuccessListener { vision ->
-                    val parsed = ReceiptParser.parse(vision.text)
+                    val ocrLines = vision.textBlocks.flatMap { block ->
+                        block.lines.mapNotNull { line ->
+                            val box = line.boundingBox
+                            if (box != null && line.text.isNotBlank()) {
+                                OcrLine(line.text, box.left, box.top, box.right, box.bottom)
+                            } else {
+                                null
+                            }
+                        }
+                    }
+                    val parsed = if (ocrLines.isNotEmpty()) {
+                        ReceiptParser.parseLines(ocrLines)
+                    } else {
+                        ReceiptParser.parse(vision.text)
+                    }
+                    val fallbackRows = if (ocrLines.isNotEmpty()) {
+                        ReceiptParser.visualRowTexts(ocrLines)
+                    } else {
+                        vision.text.split('\n')
+                    }
+                    val suggestedCategory = runCatching {
+                        ReceiptParser.suggestCategory(
+                            Sync.categoryEngine(context),
+                            parsed.merchant,
+                            fallbackRows,
+                        )
+                    }.getOrNull()
                     bitmap.recycle()
                     deleteAfter?.delete()
                     recognizer.close()
@@ -130,6 +157,7 @@ class ReceiptOcrPlugin : Plugin() {
                         put("cancelled", false)
                         put("amount_paise", parsed.amountPaise)
                         put("merchant", parsed.merchant)
+                        put("suggested_category", suggestedCategory)
                         put("date", parsed.dateIso)
                         put("return_days_hint", parsed.returnDaysHint)
                         put("warranty_months_hint", parsed.warrantyMonthsHint)
@@ -148,6 +176,7 @@ class ReceiptOcrPlugin : Plugin() {
                         put("cancelled", false)
                         put("amount_paise", null)
                         put("merchant", null)
+                        put("suggested_category", null)
                         put("date", null)
                         put("return_days_hint", null)
                         put("warranty_months_hint", null)

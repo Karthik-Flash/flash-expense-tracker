@@ -1,17 +1,22 @@
 package app.flashexpense.android
 
 import app.flashexpense.android.parser.CachedReminder
+import app.flashexpense.android.parser.CategoryEngine
 import app.flashexpense.android.parser.ExpiryReminders
+import app.flashexpense.android.parser.OcrLine
 import app.flashexpense.android.parser.ReceiptParser
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
  * Pure-Kotlin JVM unit tests for on-device ML Kit ReceiptParser and local ExpiryReminders
- * (UpgradePhase 4, D-180). FAKE Indian invoice samples only.
+ * (UpgradePhase 4 / 4.1, D-180, D-181). FAKE Indian invoice samples only.
  */
 class ReceiptParserTest {
+    private val categoryEngine = CategoryEngine.fromJson(Fixtures.text("shared/rules/categorise_v2.json"))
+
     @Test
     fun parsesIndianElectronicsGstInvoiceWithWarrantyAndReturnHints() {
         val sample = """
@@ -77,6 +82,149 @@ class ReceiptParserTest {
         assertEquals("2026-11-30", got.dateIso)
         assertEquals(7, got.returnDaysHint)
         assertEquals(6, got.warrantyMonthsHint)
+    }
+
+    @Test
+    fun footwearBillSplitColumnsAndExplorerChromeExtractsExactTotalMerchantAndCategory() {
+        // Reproduces real Galaxy A55 bug where Windows Explorer toolbar ("Preview", "Search scratch")
+        // appeared above the bill and ML Kit split "TOTAL AMOUNT" and "Rs.1,599.50" into separate blocks.
+        val lines = listOf(
+            OcrLine("Search scratch", left = 720, top = 20, right = 940, bottom = 46),
+            OcrLine("Preview", left = 40, top = 24, right = 140, bottom = 48),
+            OcrLine("Sort", left = 200, top = 24, right = 250, bottom = 48),
+            OcrLine("View", left = 280, top = 24, right = 340, bottom = 48),
+            OcrLine("CASH MEMO / RETAIL BILL", left = 160, top = 120, right = 600, bottom = 148),
+            OcrLine("CITY FOOTWEAR MART", left = 140, top = 165, right = 660, bottom = 215),
+            OcrLine("Phoenix Marketcity, Bengaluru 560048", left = 140, top = 228, right = 680, bottom = 252),
+            OcrLine("Receipt #90421", left = 100, top = 270, right = 300, bottom = 294),
+            OcrLine("Date: 2026-12-18", left = 480, top = 270, right = 700, bottom = 294),
+            OcrLine("----------------------------------------", left = 100, top = 310, right = 720, bottom = 326),
+            // Left column block emitted first by ML Kit
+            OcrLine("Men's Running Shoes (Size 9) x1", left = 100, top = 360, right = 480, bottom = 386),
+            OcrLine("Store Discount", left = 100, top = 400, right = 320, bottom = 426),
+            OcrLine("TOTAL AMOUNT", left = 100, top = 460, right = 340, bottom = 492),
+            OcrLine("Exchange within 7 days. Warranty: 6 months.", left = 100, top = 530, right = 680, bottom = 556),
+            // Right column block emitted separately later by ML Kit (slightly offset Y)
+            OcrLine("1,799.50", left = 580, top = 362, right = 720, bottom = 388),
+            OcrLine("-200.00", left = 590, top = 402, right = 720, bottom = 428),
+            OcrLine("Rs.1,599.50", left = 550, top = 464, right = 720, bottom = 496),
+        )
+
+        val got = ReceiptParser.parseLines(lines)
+        assertEquals(159_950L, got.amountPaise)
+        assertEquals("City Footwear Mart", got.merchant)
+        assertEquals("2026-12-18", got.dateIso)
+        assertEquals(7, got.returnDaysHint)
+        assertEquals(6, got.warrantyMonthsHint)
+
+        val suggested = ReceiptParser.suggestCategory(
+            categoryEngine,
+            got.merchant,
+            ReceiptParser.visualRowTexts(lines),
+        )
+        assertEquals("shopping", suggested)
+        assertNotEquals("food_drinks", suggested)
+    }
+
+    @Test
+    fun electronicsBillSplitColumnsAndExplorerChromeExtractsExactTotalMerchantAndCategory() {
+        val lines = listOf(
+            OcrLine("Search scratch", left = 700, top = 18, right = 940, bottom = 44),
+            OcrLine("File", left = 20, top = 18, right = 70, bottom = 44),
+            OcrLine("Edit", left = 90, top = 18, right = 140, bottom = 44),
+            OcrLine("TAX INVOICE", left = 240, top = 110, right = 460, bottom = 138),
+            OcrLine("APEX DIGITAL ELECTRONICS PVT LTD", left = 110, top = 152, right = 740, bottom = 200),
+            OcrLine("42 MG Road, Indiranagar, Bengaluru 560038", left = 110, top = 212, right = 720, bottom = 236),
+            OcrLine("GSTIN: 29ABCDE1234F1Z5  Ph: +91 9876543210", left = 110, top = 246, right = 720, bottom = 270),
+            OcrLine("INV-2026-8841", left = 110, top = 282, right = 310, bottom = 306),
+            OcrLine("Date: 18/12/2026", left = 500, top = 282, right = 720, bottom = 306),
+            OcrLine("----------------------------------------", left = 110, top = 320, right = 720, bottom = 336),
+            // Left column block first
+            OcrLine("Noise Cancelling Headphones x1", left = 110, top = 360, right = 490, bottom = 386),
+            OcrLine("Sub Total", left = 110, top = 410, right = 260, bottom = 436),
+            OcrLine("CGST 9%", left = 110, top = 446, right = 230, bottom = 472),
+            OcrLine("SGST 9%", left = 110, top = 482, right = 230, bottom = 508),
+            OcrLine("GRAND TOTAL", left = 110, top = 530, right = 340, bottom = 562),
+            OcrLine("10 days replacement policy.", left = 110, top = 590, right = 480, bottom = 616),
+            OcrLine("1 year manufacturer warranty", left = 110, top = 622, right = 500, bottom = 648),
+            // Right column block later
+            OcrLine("2,117.80", left = 580, top = 362, right = 720, bottom = 388),
+            OcrLine("2,117.80", left = 580, top = 412, right = 720, bottom = 438),
+            OcrLine("190.60", left = 600, top = 448, right = 720, bottom = 474),
+            OcrLine("190.60", left = 600, top = 484, right = 720, bottom = 510),
+            OcrLine("Rs.2,499.00", left = 540, top = 534, right = 720, bottom = 566),
+        )
+
+        val got = ReceiptParser.parseLines(lines)
+        assertEquals(249_900L, got.amountPaise)
+        assertEquals("Apex Digital Electronics", got.merchant)
+        assertEquals("2026-12-18", got.dateIso)
+        assertEquals(10, got.returnDaysHint)
+        assertEquals(12, got.warrantyMonthsHint)
+
+        val suggested = ReceiptParser.suggestCategory(
+            categoryEngine,
+            got.merchant,
+            ReceiptParser.visualRowTexts(lines),
+        )
+        assertEquals("shopping", suggested)
+        assertNotEquals("food_drinks", suggested)
+    }
+
+    @Test
+    fun restaurantBillSplitColumnsExtractsExactTotalMerchantAndFoodCategory() {
+        val lines = listOf(
+            OcrLine("Preview", left = 24, top = 16, right = 120, bottom = 40),
+            OcrLine("UDUPI DARSHINI CAFE", left = 160, top = 120, right = 620, bottom = 168),
+            OcrLine("Bill No: 4092", left = 100, top = 190, right = 280, bottom = 214),
+            OcrLine("Date: 18-Dec-2026", left = 480, top = 190, right = 700, bottom = 214),
+            OcrLine("----------------------------------------", left = 100, top = 230, right = 720, bottom = 246),
+            OcrLine("Masala Dosa x2", left = 100, top = 270, right = 320, bottom = 296),
+            OcrLine("Paneer Butter Masala x1", left = 100, top = 306, right = 420, bottom = 332),
+            OcrLine("Filter Coffee x2", left = 100, top = 342, right = 340, bottom = 368),
+            OcrLine("Sub Total", left = 100, top = 390, right = 260, bottom = 416),
+            OcrLine("CGST 2.5%", left = 100, top = 426, right = 240, bottom = 452),
+            OcrLine("SGST 2.5%", left = 100, top = 462, right = 240, bottom = 488),
+            OcrLine("NET PAYABLE", left = 100, top = 510, right = 340, bottom = 542),
+            // Right column
+            OcrLine("240.00", left = 600, top = 272, right = 720, bottom = 298),
+            OcrLine("320.00", left = 600, top = 308, right = 720, bottom = 334),
+            OcrLine("100.00", left = 600, top = 344, right = 720, bottom = 370),
+            OcrLine("660.00", left = 600, top = 392, right = 720, bottom = 418),
+            OcrLine("16.50", left = 610, top = 428, right = 720, bottom = 454),
+            OcrLine("16.50", left = 610, top = 464, right = 720, bottom = 490),
+            OcrLine("Rs.693.00", left = 560, top = 513, right = 720, bottom = 545),
+        )
+
+        val got = ReceiptParser.parseLines(lines)
+        assertEquals(69_300L, got.amountPaise)
+        assertEquals("Udupi Darshini Cafe", got.merchant)
+        assertEquals("2026-12-18", got.dateIso)
+        assertNull(got.returnDaysHint)
+        assertNull(got.warrantyMonthsHint)
+
+        val suggested = ReceiptParser.suggestCategory(
+            categoryEngine,
+            got.merchant,
+            ReceiptParser.visualRowTexts(lines),
+        )
+        assertEquals("food_drinks", suggested)
+    }
+
+    @Test
+    fun neverExtractsPolicyDurationAsTotalWhenAmountIsMissing() {
+        val sample = """
+            CITY FOOTWEAR MART
+            TOTAL AMOUNT
+            Exchange within 7 days.
+            10 days replacement policy. 1 year manufacturer warranty.
+        """.trimIndent()
+
+        val got = ReceiptParser.parse(sample)
+        assertNull(got.amountPaise)
+        assertEquals("City Footwear Mart", got.merchant)
+        assertEquals(7, got.returnDaysHint)
+        assertEquals(12, got.warrantyMonthsHint)
     }
 
     @Test

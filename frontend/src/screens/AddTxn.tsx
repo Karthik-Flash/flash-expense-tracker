@@ -39,6 +39,7 @@ export function AddTxnSheet({ onClose }: { onClose: () => void }) {
   const [amount, setAmount] = useState('')
   const [payee, setPayee] = useState('')
   const [category, setCategory] = useState<string>('food_drinks')
+  const [categoryTouched, setCategoryTouched] = useState(false)
   const [labelId, setLabelId] = useState<string>('')
   const [dateIst, setDateIst] = useState<string>(today())
   const [channel, setChannel] = useState<Channel>('cash')
@@ -65,6 +66,11 @@ export function AddTxnSheet({ onClose }: { onClose: () => void }) {
       if (res.cancelled) return
       if (res.amount_paise && res.amount_paise > 0) setAmount(formatUpiAmount(res.amount_paise))
       if (res.merchant) setPayee(res.merchant)
+      const validCat =
+        res.suggested_category && cats.some((c) => c.slug === res.suggested_category)
+          ? res.suggested_category
+          : null
+      if (validCat && !categoryTouched) setCategory(validCat)
       const effectiveDate = res.date && res.date <= today() ? res.date : dateIst
       if (res.date && res.date <= today()) setDateIst(res.date)
       if (res.return_days_hint) setReturnUntil(addDaysIso(effectiveDate, res.return_days_hint))
@@ -75,9 +81,11 @@ export function AddTxnSheet({ onClose }: { onClose: () => void }) {
         setReceiptSize(res.size_bytes)
       }
       setDirection('debit')
+      const catLabel = validCat ? cats.find((c) => c.slug === validCat)?.name ?? null : null
       const hits = [
         res.amount_paise ? 'amount' : null,
         res.merchant ? 'merchant' : null,
+        catLabel,
         res.date ? 'date' : null,
         res.return_days_hint ? `${res.return_days_hint}d return` : null,
         res.warranty_months_hint ? `${res.warranty_months_hint}m warranty` : null,
@@ -175,7 +183,8 @@ export function AddTxnSheet({ onClose }: { onClose: () => void }) {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-xs font-semibold text-ink">Scan receipt (on-device)</p>
-                <p className="text-[0.6875rem] text-muted">Prefills amount, merchant, date &amp; warranty locally</p>
+                <p className="text-[0.6875rem] text-muted">Prefills amount, merchant, category, date &amp; warranty locally</p>
+                <p className="text-[0.6875rem] text-muted">For best results, use Gallery or frame only the bill.</p>
               </div>
               <div className="flex gap-1.5">
                 {isNativeOcrAvailable() ? (
@@ -270,7 +279,14 @@ export function AddTxnSheet({ onClose }: { onClose: () => void }) {
         {direction === 'debit' && cats.length > 0 && (
           <label className="block text-xs text-muted">
             Category
-            <select className={field} value={category} onChange={(e) => setCategory(e.target.value)}>
+            <select
+              className={field}
+              value={category}
+              onChange={(e) => {
+                setCategory(e.target.value)
+                setCategoryTouched(true)
+              }}
+            >
               {cats.map((c) => (
                 <option key={c.slug} value={c.slug}>{c.name}</option>
               ))}
