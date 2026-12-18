@@ -54,6 +54,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from app.engine import categorise_v2
 from app.engine import category_words as words14
 from app.engine.merchant import BUSINESS_WORDS, HONORIFICS, brands, parts
 from app.engine.reconcile import (
@@ -67,7 +68,7 @@ from app.engine.reconcile import (
     totals,
 )
 
-CATEGORISE_VERSION = "categorise-1.4.0"
+CATEGORISE_VERSION = "categorise-2.0.0"
 
 # slug -> name. The slug is stored and never changes; a new category needs no migration.
 CATEGORIES = {
@@ -264,16 +265,18 @@ class Categorised:
     category: str  # a slug of CATEGORIES
     rule: str
     basis: str  # engine or owner
+    confidence: str = "high"  # high | medium | low (categorise-2.0.0, D-176)
+    suggested: str | None = None  # #1 likely slug even when category == uncategorised
 
 
 def categorise(
-    txns: Iterable[Txn], owner: OwnerData, result: Result, rules: str = "1.4.0"
+    txns: Iterable[Txn], owner: OwnerData, result: Result, rules: str = "2.0.0"
 ) -> dict[int, Categorised]:
     """One Categorised per transaction, keyed and ordered by transaction id.
 
-    `rules="1.3.0"`: categorise-1.3.0, for category-diff only."""
-    if rules not in ("1.3.0", "1.4.0"):
-        raise ValueError("rules must be 1.3.0 or 1.4.0")
+    `rules="1.3.0"` / `"1.4.0"`: older rule sets, kept for `category-diff` only."""
+    if rules not in ("1.3.0", "1.4.0", "2.0.0"):
+        raise ValueError("rules must be 1.3.0, 1.4.0, or 2.0.0")
     stated = [p.category for p in owner.parties if p.category] + list(owner.categories.values())
     if any(slug not in CATEGORIES for slug in stated):
         raise ValueError("owner category: not a category of the list")
@@ -311,7 +314,30 @@ def _one(t: Txn, d: Derived, owner: OwnerData, result: Result, rules: str) -> Ca
         if "bank_charge" in t.hints:
             return Categorised("fees_charges", "HINT_fee", "engine")
     if merchant.brand_id:
-        return Categorised(BRAND_CATEGORIES[merchant.brand_id], "BRAND", "engine")
+        brand_cat = BRAND_CATEGORIES[merchant.brand_id]
+        if rules == "2.0.0":
+            v2 = categorise_v2.score_v2(
+                t.counterparty_raw,
+                channel=t.channel,
+                hints=t.hints,
+                direction=t.direction,
+                named_kind=party.kind if party and party.kind in ("person", "business") else None,
+            )
+            if v2.rule == "KNOWN" and v2.category != brand_cat:
+                return Categorised(v2.category, "KNOWN", "engine", v2.confidence, v2.suggested)
+        return Categorised(brand_cat, "BRAND", "engine", "high", brand_cat)
+    if rules == "2.0.0":
+        named = party.kind if party and party.kind in ("person", "business") else None
+        extra_biz = bool(BUSINESS_REASONS & set(merchant.reasons))
+        v2 = categorise_v2.score_v2(
+            t.counterparty_raw,
+            channel=t.channel,
+            hints=t.hints,
+            direction=t.direction,
+            named_kind=named,
+            extra_business=extra_biz,
+        )
+        return Categorised(v2.category, v2.rule, "engine", v2.confidence, v2.suggested)
     p = parts(t.counterparty_raw)
     words = (*p.tokens, *vpa_words(p.vpa)) if p else ()
     named = party.kind if party and party.kind in ("person", "business") else None

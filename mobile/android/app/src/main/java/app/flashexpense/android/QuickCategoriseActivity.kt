@@ -42,6 +42,7 @@ class QuickCategoriseActivity : AppCompatActivity() {
         val payeeName = intent.getStringExtra(EXTRA_PAYEE_NAME)?.takeIf { it.isNotBlank() }
         val counterpartyRaw = intent.getStringExtra(EXTRA_COUNTERPARTY_RAW)?.takeIf { it.isNotBlank() }
         val currentSlug = intent.getStringExtra(EXTRA_CURRENT_CATEGORY)?.takeIf { it.isNotBlank() }
+        val isSuggested = intent.getBooleanExtra(EXTRA_IS_SUGGESTED, false)
 
         window?.apply {
             setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
@@ -157,7 +158,7 @@ class QuickCategoriseActivity : AppCompatActivity() {
         for (cat in categories) {
             val selected = cat.slug == currentSlug
             val chip = TextView(this).apply {
-                text = cat.name
+                text = if (selected && isSuggested) "${cat.name} ★" else cat.name
                 setTextColor(if (selected) accentText else textPrimary)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                 typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
@@ -249,5 +250,6 @@ class QuickCategoriseActivity : AppCompatActivity() {
         const val EXTRA_PAYEE_NAME = "flash_cat_payee_name"
         const val EXTRA_COUNTERPARTY_RAW = "flash_cat_counterparty_raw"
         const val EXTRA_CURRENT_CATEGORY = "flash_cat_current_category"
+        const val EXTRA_IS_SUGGESTED = "flash_cat_is_suggested"
     }
 }
