@@ -21,8 +21,9 @@ from datetime import UTC, datetime
 from sqlalchemy import Table, delete, or_, select
 from sqlalchemy.orm import Session
 
+from app.api import storage
 from app.db import Base
-from app.models import AuthDeletion, Invite, RawMessage, Transaction
+from app.models import Attachment, AuthDeletion, Invite, RawMessage, Transaction
 from app.pipeline.recompute import owner_lock
 
 GLOBAL = frozenset({"heartbeat", "auth_deletions"})
@@ -54,7 +55,17 @@ def placed(table: Table) -> str:
 def delete_owner(session: Session, owner: uuid.UUID, auth_uid: str) -> Counter:
     """Every row of the owner, then a pending auth deletion for the login. Commits."""
     counts: Counter = Counter()
+    storage_paths: list[str] = []
     with owner_lock(session, owner):
+        storage_paths = [
+            p
+            for p in session.scalars(
+                select(Attachment.storage_path).where(
+                    Attachment.owner_id == owner, Attachment.storage_path.is_not(None)
+                )
+            )
+            if p
+        ]
         for table in tables():
             rule = placed(table)
             if rule == "global":
@@ -70,6 +81,8 @@ def delete_owner(session: Session, owner: uuid.UUID, auth_uid: str) -> Counter:
             counts[table.name] = session.execute(delete(table).where(where)).rowcount or 0
         session.add(AuthDeletion(auth_uid=auth_uid, requested_at=datetime.now(UTC), attempts=0))
         session.commit()
+    if storage_paths:
+        storage.delete_objects(storage_paths)
     return counts
 
 

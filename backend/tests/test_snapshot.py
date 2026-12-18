@@ -47,7 +47,7 @@ def test_shape(client, data) -> None:
     assert set(s) == {
         "schema_version", "generated_at", "owner_id", "engine_versions", "months",
         "transactions", "todo", "labels", "categories", "people", "profile", "devices", "sms",
-        "account", "admin", "paybacks", "splits",
+        "account", "admin", "paybacks", "splits", "attachments",
     }  # fmt: skip
     assert s["profile"]["settings"] == {
         "count_investments_in_spent": True,
@@ -357,7 +357,7 @@ def test_the_snapshot_reads_do_not_grow_with_months(client, db_engine) -> None:
         ref = UPI_SENT.replace("612300000002", f"61230000{n:04d}")
         upload(client, phone, sms(ref, when=WHEN - timedelta(days=31 * n), n=n + 1))
     assert len(body(client)["months"]) >= 10
-    assert statements() == one <= 55
+    assert statements() == one <= 57
 
 
 def test_the_snapshot_is_gzipped_and_its_etag_still_gives_304(client, data) -> None:

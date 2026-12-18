@@ -11,7 +11,7 @@ read first runs a recompute a deferred write left (D-094).
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from typing import Annotated, Literal
 
@@ -55,7 +55,8 @@ from app.models import (
     TxnDerived,
     TxnLabel,
 )
-from app.pipeline import owner_actions, splits
+from app.pipeline import attachments, owner_actions, splits
+from app.pipeline.owner_actions import ActionError
 from app.pipeline.recompute import OwnerDataError, last_run_time, plan, stale_reason
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(current_owner)])
@@ -1193,5 +1194,98 @@ def unsettle_split_share(
     def action() -> dict:
         sp = splits.unsettle_share(session, owner, split_id, share_id)
         return {"split": sp}
+
+    return ops.write(session, owner, op, action, recomputes=False)
+
+
+# --- Bills, Return-Window & Warranty Vault (UpgradePhase 4, D-179) ------------
+
+
+class AttachmentCreate(Body):
+    label: str | None = Field(default="Receipt", max_length=60)
+    merchant_note: str | None = Field(default=None, max_length=160)
+    return_until_date: date | None = None
+    warranty_until_date: date | None = None
+    file_base64: str | None = None
+    mime_type: str | None = Field(default=None, max_length=40)
+
+
+class AttachmentPatch(Body):
+    label: str | None = Field(default=None, max_length=60)
+    merchant_note: str | None = Field(default=None, max_length=160)
+    return_until_date: date | None = None
+    warranty_until_date: date | None = None
+
+
+@router.get("/attachments")
+def list_attachments(owner: Owner, session: Db) -> dict:
+    """List all bills, return windows, and warranties owned by the caller (D-179)."""
+    return {"attachments": attachments.attachments_of(session, owner)}
+
+
+@router.post("/transactions/{txn_id}/attachments", status_code=201)
+def create_attachment(owner: Owner, session: Db, op: ops.OpDep, txn_id: Id, body: AttachmentCreate):
+    """Attach bill metadata and optional compressed image/PDF (<=5 MB) to a transaction."""
+    digest_body = body.model_dump(mode="json", exclude={"file_base64"})
+    if body.file_base64 is not None:
+        digest_body["file_len"] = len(body.file_base64)
+
+    def action() -> dict:
+        item = attachments.create_attachment(
+            session,
+            owner,
+            txn_id,
+            label=body.label,
+            merchant_note=body.merchant_note,
+            return_until_date=body.return_until_date,
+            warranty_until_date=body.warranty_until_date,
+            file_base64=body.file_base64,
+            mime_type=body.mime_type,
+        )
+        return {"attachment": item}
+
+    return ops.write(session, owner, op, action, digest_body, recomputes=False, status=201)
+
+
+@router.patch("/attachments/{attachment_id}")
+def patch_attachment(
+    owner: Owner, session: Db, op: ops.OpDep, attachment_id: Id, body: AttachmentPatch
+):
+    """Update return window, warranty expiry, label, or note on an owned attachment."""
+    if not body.model_fields_set:
+        raise HTTPException(422, "provide at least one field to update")
+
+    def action() -> dict:
+        item = attachments.update_attachment(
+            session,
+            owner,
+            attachment_id,
+            fields_set=set(body.model_fields_set),
+            label=body.label,
+            merchant_note=body.merchant_note,
+            return_until_date=body.return_until_date,
+            warranty_until_date=body.warranty_until_date,
+        )
+        return {"attachment": item}
+
+    return ops.write(session, owner, op, action, body.model_dump(mode="json"), recomputes=False)
+
+
+@router.get("/attachments/{attachment_id}/url")
+def get_attachment_url(owner: Owner, session: Db, attachment_id: Id) -> dict:
+    """Mint a short-lived signed URL (5 min) for an owned attachment file."""
+    try:
+        return attachments.signed_url_for(session, owner, attachment_id)
+    except ActionError as exc:
+        code = 404 if exc.kind == "not_found" else 503
+        raise HTTPException(code, str(exc)) from None
+
+
+@router.delete("/attachments/{attachment_id}")
+def delete_attachment(owner: Owner, session: Db, op: ops.OpDep, attachment_id: Id):
+    """Delete an attachment row and best-effort remove its private storage object."""
+
+    def action() -> dict:
+        return attachments.delete_attachment(session, owner, attachment_id)
 
     return ops.write(session, owner, op, action, recomputes=False)
