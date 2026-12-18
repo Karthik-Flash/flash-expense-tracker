@@ -809,10 +809,11 @@ ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024
 
 
 class Attachment(Base):
-    """Bill/receipt photo, return-window deadline, and warranty tracker linked to a transaction.
+    """Bill/receipt metadata, return-window deadline, warranty tracker, and on-device Gallery ref.
 
-    Supports metadata-only mode (storage_path NULL) or private Supabase Storage object under
-    `{owner_id}/{transaction_id}/{uuid}.{ext}` capped at 5 MB. RLS on; deleted with account."""
+    Bill photos stay strictly on-device (`local_ref_key` maps to Android MediaStore Gallery or
+    app-private storage, D-183). `storage_path` is retained nullable for legacy rows only.
+    RLS on; deleted with account."""
 
     __tablename__ = "attachments"
     __table_args__ = (
@@ -832,6 +833,8 @@ class Attachment(Base):
         BigId, ForeignKey("transactions.id", ondelete="CASCADE"), index=True
     )
     storage_path: Mapped[str | None] = mapped_column(String(255))
+    local_ref_key: Mapped[str | None] = mapped_column(String(80))
+    line_items_json: Mapped[str | None] = mapped_column(Text)
     mime_type: Mapped[str | None] = mapped_column(String(40))
     size_bytes: Mapped[int | None] = mapped_column(Integer)
     label: Mapped[str] = mapped_column(String(60), default="Receipt", server_default="Receipt")

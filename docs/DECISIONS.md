@@ -2563,3 +2563,65 @@ UpgradePhase 4.1 (`ReceiptParser.kt`, `ReceiptOcrPlugin.kt`, `AddTxn.tsx`, `Bill
 - **Dedicated `Bills & Warranties` `+` FAB:** Adds a bottom-right `+` button inside `BillsSheet`
   with a 2-option action sheet (**Scan / add new bill & expense** opening bill-focused
   `AddTxnSheet`, or **Attach to existing payment** via searchable unattached-debit picker).
+
+## D-182 On-device Receipt OCR v2, glyph repair, and line-item dish extractor (2026-12-18)
+
+Phase 4.2 (`ReceiptOcrPlugin.kt`, `ReceiptParser.kt`, `shared/rules/categorise_v2.json`, `ReceiptParserTest.kt`):
+- **Pre-OCR image conditioning:** Normalizes EXIF orientation via platform `android.media.ExifInterface`
+  (API 24+, zero new Gradle deps), upscales low-res receipts so width is `>= 1400 px` (capped at
+  `2400 px` long edge), and pads with a `32 px` solid white border so right-aligned totals near
+  the frame edge are never clipped.
+- **Word-context OCR glyph repair (`repairOcrText`):** Repairs digit-inside-word confusions
+  (`0`->`O`/`o`, `1`->`I`/`l`, `5`->`S`/`s`) strictly inside alphabetic words `>= 4` chars (e.g.
+  `F00TWEAR` -> `FOOTWEAR`, `ELECTR0NICS` -> `ELECTRONICS`) without altering GSTINs, dates, prices,
+  invoice numbers, or short codes (`5G`, `A55`, `x2`).
+- **Indian amount reassembly:** Repairs `O`->`0` in numbers, rejoins split tokens (`Rs.1` + `,599.50`,
+  currency-prefixed `Rs.1 599.50`), normalizes dot-as-comma (`Rs.1.599.50` -> `1,599.50`) and
+  comma-as-decimal (`1,599,50` -> `1,599.50`), and rejects implausible single-digit totals (`< ₹10`)
+  when a real multi-digit currency/decimal total exists on the receipt.
+- **Specificity-first domain stems:** Bumps specific retail stems (`footwear`, `shoes`, `electronics`,
+  `pharmacy`, `bakery`, `cafe`, `restaurant`, `darshini`) to weight `5` and lowers `emporium` to `3`
+  so `City Footwear Mart` beats generic `mart` (`3`) with margin `2` -> high-confidence `shopping`.
+- **Line-item dish extractor (`ParsedLineItem`):** Extracts `{name, qty, amount_paise}` rows above
+  Sub-Total/CGST/SGST/Discount/Total rows (with word-boundary `HEADER_SKIP_RE` so dishes like
+  `Paneer Biryani` are never mistaken for `PAN` headers, and `NON_QTY_PREV_WORDS` so `Size 9` keeps
+  `qty = 1`).
+
+## D-183 Local phone-Gallery bill storage & atomic metadata-only sync (`0024`) (2026-12-18)
+
+Phase 4.2 (`LocalBillStore.kt`, `ReceiptOcrPlugin.kt`, `SmsQueue.kt` DB v10, `0024_local_gallery_bills_and_items.py`, `attachments.py`, `v1.py`, superseding cloud photo upload in D-179):
+- **Zero cloud binary photo uploads:** Camera captures save to `Pictures/Flash Bills` via Android
+  `MediaStore.Images.Media` (default ON, zero storage permissions on API 29+) or app-private
+  `filesDir/bills/` when toggled OFF. Gallery picks use `ACTION_OPEN_DOCUMENT` with
+  `takePersistableUriPermission` so references survive reboots without duplicating files.
+- **Local SQLite mapping (DB v10 `local_bill_refs`):** Maps on-device UUID `local_ref_key` to
+  `{gallery_uri, display_name, mime_type, saved_to_gallery, created_at}` plus a fast local thumbnail
+  cache (`cacheDir/bill_thumbs/`). Exposes `openInGallery`, `getBillPreview`, and `deleteLocalBill`
+  on `ReceiptOcrPlugin` (never deletes the user's own Gallery photo).
+- **Migration `0024` & atomic create+attach:** Adds nullable `local_ref_key` and `line_items_json`
+  (`TEXT`) to `attachments`. `POST /transactions/{txn_id}/attachments` writes metadata directly to
+  Postgres (never calls `storage.upload_object`, permanently eliminating `refused` storage errors).
+  `POST /api/v1/transactions` accepts an optional inline `attachment` object so creating an expense
+  and its scanned bill/warranty completes in **one atomic idempotent request**.
+
+## D-184 Inline local bill viewer & dish-by-dish split with proportional GST/discount (2026-12-18)
+
+Phase 4.2 (`BillPreview.tsx`, `Split.tsx`, `lib/splits.ts`):
+- Adds collapsible `InlineSplitBillCard` at the top of `SplitView` (and `TxnSheet`) with 2× zoomable
+  offline `BillLightbox` and 1-tap `Open in Gallery ↗` action.
+- Auto-populates `Dishes (N)` in `Itemized` mode from `attachment.line_items` (plus `+ Add dish`).
+  Users tap `All` or participant chips on each dish; `computeDishSplit()` allocates shared dishes
+  and prorates the difference `totalPaise - subtotalPaise` (GST/charges or discount) using exact
+  `BigInt` largest-remainder (Hamilton) math so `ownerPaise + sum(friendPaise) === totalPaise`
+  always holds with zero floating-point drift.
+
+## D-185 Optimistic Bills UI & GPU-composited transitions (2026-12-18)
+
+Phase 4.2 (`data/outbox.ts`, `Bills.tsx`, `Drawer.tsx`, `AddTxn.tsx`, `index.css`, `ui.tsx`, `App.tsx`):
+- `mergedAttachments()` merges server `attachments[]` with pending outbox inline `POST /transactions`
+  bills, `POST /transactions/{id}/attachments`, `PATCH`, and `DELETE` ops so newly saved bills render
+  immediately with a `Saving…` pill and top shimmer bar (and `BillsSheet` defaults to `All` when no
+  items are expiring soon).
+- Adds `cubic-bezier(0.22, 1, 0.36, 1)` GPU-composited (`transform`/`opacity`) animations for bottom
+  sheets, Left Drawer, tab transitions, lightbox fade, and sync shimmer, gated by
+  `prefers-reduced-motion: reduce`.

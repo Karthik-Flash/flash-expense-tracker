@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 
 import type { CreditAnswer, Sender, Txn } from '../api/types.ts'
-import { actions, creditMark, deletedTxnIds, discard, enqueue, isStuck, markFor, markText, pendingManualTxns, personMark, retry, senderMark, shownName, STUCK_MS, timing, undo, useOutbox, waitingLabels, type Op } from '../data/outbox.ts'
+import { actions, creditMark, deletedTxnIds, discard, enqueue, isStuck, markFor, markText, mergedAttachments, pendingManualTxns, personMark, retry, senderMark, shownName, STUCK_MS, timing, undo, useOutbox, waitingLabels, type Op } from '../data/outbox.ts'
 import { OpSheet } from './Sync.tsx'
 import { usePeople, useSnapshot } from '../data/store.ts'
 import { currentMonth, dayKey, dayLabel, fullLabel, txnClockTime } from '../lib/dates.ts'
@@ -12,6 +12,7 @@ import { Button, CategoryTile, Empty, Freshness, Icon, Loaded, MenuButton, Money
 import { asksPaidBack, countsInSpent, inCategory, investmentTag, labelName, leftFor, matches, monthTxns, partyWord, paybackLines, personKey, senderOfCredit } from './derive.ts'
 import { isCredit, nameOf, roleText, subtitle } from './common.ts'
 import { takeSplitOpen } from '../lib/splits.ts'
+import { InlineSplitBillCard } from './BillPreview.tsx'
 import { AttachBillView } from './Bills.tsx'
 import { SplitView } from './Split.tsx'
 
@@ -223,7 +224,8 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
   const sender = load.status === 'ready' ? senderOfCredit(txn, load.data.todo) : undefined
   const paybacks = load.status === 'ready' && txn.direction === 'debit' ? paybackLines(txn, load.data, nameOf) : []
   const txnSplit = load.status === 'ready' ? (load.data.splits ?? []).find((sp) => sp.transaction_id === txn.id) : undefined
-  const txnBills = load.status === 'ready' ? (load.data.attachments ?? []).filter((a) => a.transaction_id === txn.id) : []
+  const txnBills = load.status === 'ready' ? mergedAttachments(load.data.attachments, ops).filter((a) => a.transaction_id === txn.id) : []
+  const primaryBill = txnBills.find((b) => (b.line_items?.length ?? 0) > 0 || b.local_ref_key) ?? txnBills[0]
   const left = load.status === 'ready' ? leftFor(txn, load.data.todo) : undefined
   // Not a payment (D-103) as it will be once a waiting action syncs.
   const pendingCount = mark.counted && mark.counted.kind !== 'Looks right' ? mark.counted : undefined
@@ -311,6 +313,11 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
               <button type="button" className="inline-flex min-h-11 items-center text-accent" onClick={() => save(actions.askAgain(txn, item))}>Ask again</button>
             </p>
           )}
+          {primaryBill?.local_ref_key && (
+            <div className="mt-4">
+              <InlineSplitBillCard bill={primaryBill} />
+            </div>
+          )}
           <div className="mt-5 grid grid-cols-2 gap-2">
             <Button onClick={() => setStep({ kind: 'category' })} disabled={!counts}>Change category</Button>
             <Button onClick={() => setStep({ kind: 'label' })}>Label</Button>
@@ -351,7 +358,7 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
           </div>
         </div>
       )}
-      {step.kind === 'split' && <SplitView txn={txn} split={txnSplit} onBack={() => setStep({ kind: 'detail' })} />}
+      {step.kind === 'split' && <SplitView txn={txn} split={txnSplit} bill={primaryBill} onBack={() => setStep({ kind: 'detail' })} />}
       {step.kind === 'bill' && <AttachBillView txn={txn} existing={txnBills} onBack={() => setStep({ kind: 'detail' })} />}
       {step.kind === 'category' && (
         <ul aria-label="Categories" className="divide-y divide-line">

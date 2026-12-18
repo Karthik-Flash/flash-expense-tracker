@@ -6,7 +6,22 @@ Status, open items and where things are. Updated after every task. The commands 
 
 ## Status
 
-**UpgradePhase 4.1 implemented on `fix/phase4.1-ocr-bills-fab-cleanup-docs`** (18 Dec 2026):
+**Phase 4.2 implemented on `feat/phase4.2-gallery-bills-ocr-v2-dish-split-polish`** (18 Dec 2026):
+Shipped **OCR v2 + dish extractor** (D-182: EXIF orientation normalization, `>= 1400 px` upscale
+capped at `2400 px`, `32 px` white padding in `ReceiptOcrPlugin.kt`; `repairOcrText` glyph repair,
+split/dot Indian amount reassembly, single-digit total guard, specificity-first domain stems in
+`categorise_v2.json` so `City Footwear Mart` -> `shopping`, and `ParsedLineItem` extractor with
+word-boundary `HEADER_SKIP_RE`), **local phone-Gallery bill storage & atomic metadata sync**
+(D-183: `LocalBillStore.kt` saving camera captures to `Pictures/Flash Bills` or app-private
+storage, `ACTION_OPEN_DOCUMENT` persistable URIs, `SmsQueue.kt` DB v10 `local_bill_refs`,
+`openInGallery`/`getBillPreview`, Alembic `0024_local_gallery_bills_and_items.py`, zero cloud
+binary photo uploads, and inline atomic `attachment` on `POST /api/v1/transactions`), **inline
+bill viewer & dish-by-dish split** (D-184: `BillPreview.tsx`, `computeDishSplit` with `BigInt`
+proportional GST/discount proration), and **optimistic Bills UI + smooth GPU-composited
+transitions** (D-185: `mergedAttachments()` with `Saving…` pill/shimmer, `prefers-reduced-motion`
+safe `cubic-bezier(0.22, 1, 0.36, 1)` animations).
+
+**UpgradePhase 4.1 merged to `main`** (18 Dec 2026):
 Fixed 3 Galaxy A55 receipt-OCR bugs (D-181: ML Kit `OcrLine` bounding-box horizontal row
 reconstruction in `ReceiptParser.kt` + `ReceiptOcrPlugin.kt`, strict currency/decimal amount
 extraction blocking policy durations like `7 days`/`10 days` and discounts/invoice numbers,
@@ -92,8 +107,8 @@ per-credit answers, the back button, categorise-1.4.0, To-do clean-up and weekly
 Tags: `phase-5-done`, `phase-5-final`, `phase-5-wrapped`.
 
 Engine versions: `hdfc-1.3.0`, `sbi-1.1.0`, `generic-1.1.0`, `notif-1.0.0`, `stmt-hdfc-1.1.0`,
-`merchant-1.2.0`, `reconcile-1.8.0`, `categorise-2.0.0`. Alembic head: `0023`. Decisions:
-D-001 to D-181 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
+`merchant-1.2.0`, `reconcile-1.8.0`, `categorise-2.0.0`. Alembic head: `0024`. Decisions:
+D-001 to D-185 ([docs/DECISIONS.md](docs/DECISIONS.md)). What changed when:
 [CHANGELOG.md](CHANGELOG.md). The per-task log of Phases 0 to 5 is in git history (tag
 `phase-5-final`).
 

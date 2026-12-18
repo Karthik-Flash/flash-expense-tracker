@@ -168,6 +168,132 @@ export function rebalanceLockedShares(
   return { ownerPaise: ownerOut, friendPaise: friendsOut, remainingPaise: 0 }
 }
 
+export interface DishItemInput {
+  name: string
+  amountPaise: number
+  /** Participant IDs (`'owner'` or `'f:<id>'`) who shared this dish. */
+  eaterIds: readonly string[]
+}
+
+export interface DishSplitResult {
+  ownerPaise: number
+  friendPaise: number[]
+  subtotalPaise: number
+  adjustmentPaise: number
+  unassignedCount: number
+  unassignedPaise: number
+  remainingPaise: number
+}
+
+/**
+ * Exact integer-paise dish-by-dish splitter with automatic proportional GST/tax/discount balancing
+ * (Phase 4.2, D-184). Uses BigInt largest-remainder (Hamilton) allocation so there is zero
+ * floating-point drift and `ownerPaise + sum(friendPaise) === totalPaise` always holds once every
+ * dish with a positive price is assigned to at least one participant.
+ */
+export function computeDishSplit(
+  totalPaise: number,
+  friendIds: readonly string[],
+  dishes: readonly DishItemInput[],
+): DishSplitResult {
+  const allIds = ['owner', ...friendIds]
+  const validSet = new Set(allIds)
+  const subtotals = new Map<string, number>(allIds.map((id) => [id, 0]))
+  let subtotalPaise = 0
+  let unassignedCount = 0
+  let unassignedPaise = 0
+
+  for (const dish of dishes) {
+    const amt = Math.max(0, Math.round(dish.amountPaise))
+    if (amt <= 0) continue
+    const eaters = allIds.filter((id) => validSet.has(id) && dish.eaterIds.includes(id))
+    if (eaters.length === 0) {
+      unassignedCount += 1
+      unassignedPaise += amt
+      continue
+    }
+    subtotalPaise += amt
+    const base = Math.floor(amt / eaters.length)
+    const rem = amt - base * eaters.length
+    eaters.forEach((id, idx) => {
+      subtotals.set(id, (subtotals.get(id) ?? 0) + base + (idx < rem ? 1 : 0))
+    })
+  }
+
+  const allDishSum = subtotalPaise + unassignedPaise
+  const adjustmentPaise = totalPaise - allDishSum
+
+  if (unassignedCount > 0 || subtotalPaise <= 0) {
+    return {
+      ownerPaise: subtotals.get('owner') ?? 0,
+      friendPaise: friendIds.map((id) => subtotals.get(id) ?? 0),
+      subtotalPaise: allDishSum,
+      adjustmentPaise,
+      unassignedCount,
+      unassignedPaise,
+      remainingPaise: totalPaise - subtotalPaise,
+    }
+  }
+
+  // Distribute adjustmentPaise proportionally using exact BigInt largest-remainder.
+  const finals = new Map<string, number>(subtotals)
+  const diff = totalPaise - subtotalPaise
+  if (diff !== 0) {
+    const sign = diff > 0 ? 1 : -1
+    const absDiff = BigInt(Math.abs(diff))
+    const denom = BigInt(subtotalPaise)
+    const rows = allIds
+      .map((id, idx) => {
+        const w = BigInt(subtotals.get(id) ?? 0)
+        const num = absDiff * w
+        return { id, idx, quot: Number(num / denom), rem: num % denom }
+      })
+      .filter((r) => (subtotals.get(r.id) ?? 0) > 0)
+
+    let distributed = 0
+    for (const r of rows) {
+      finals.set(r.id, (finals.get(r.id) ?? 0) + sign * r.quot)
+      distributed += r.quot
+    }
+    let leftover = Math.abs(diff) - distributed
+    rows.sort((a, b) => (b.rem > a.rem ? 1 : b.rem < a.rem ? -1 : a.idx - b.idx))
+    for (let i = 0; i < rows.length && leftover > 0; i++) {
+      const r = rows[i]
+      finals.set(r.id, (finals.get(r.id) ?? 0) + sign)
+      leftover -= 1
+    }
+
+    // Guard against any participant dropping below 0 on extreme discounts; absorb deficit from >0 shares.
+    let deficit = 0
+    for (const id of allIds) {
+      const v = finals.get(id) ?? 0
+      if (v < 0) {
+        deficit += -v
+        finals.set(id, 0)
+      }
+    }
+    while (deficit > 0) {
+      const donor = allIds.find((id) => (finals.get(id) ?? 0) > 0)
+      if (!donor) break
+      finals.set(donor, (finals.get(donor) ?? 0) - 1)
+      deficit -= 1
+    }
+  }
+
+  const ownerPaise = finals.get('owner') ?? 0
+  const friendPaise = friendIds.map((id) => finals.get(id) ?? 0)
+  const finalSum = ownerPaise + friendPaise.reduce((a, b) => a + b, 0)
+  return {
+    ownerPaise,
+    friendPaise,
+    subtotalPaise,
+    adjustmentPaise: diff,
+    unassignedCount: 0,
+    unassignedPaise: 0,
+    remainingPaise: totalPaise - finalSum,
+  }
+}
+
 /** Exact decimal rupee string from integer paise ("200" or "200.50") without floating-point math. */
 export function formatUpiAmount(paise: number): string {
   const safe = Math.max(0, Math.round(paise))
@@ -217,13 +343,15 @@ export interface ShareLine {
   status: 'pending' | 'partial' | 'settled'
 }
 
-/** Crisp, readable WhatsApp group breakdown card with clickable /pay link + UPI ID (D-175). */
+/** Crisp, readable WhatsApp group breakdown card with clickable /pay link + UPI ID (D-175, D-184). */
 export function buildGroupWhatsAppText(input: {
   title: string
   totalPaise: number
   ownerSharePaise: number
   shares: ShareLine[]
   mode?: 'equal' | 'exact' | 'itemized'
+  dishLines?: { name: string; qty: number; amountPaise: number }[]
+  adjustmentPaise?: number
   vpa?: string | null
   ownerName?: string | null
 }): string {
@@ -239,9 +367,24 @@ export function buildGroupWhatsAppText(input: {
   const lines: string[] = [
     `*${input.title}* — ${rupees(input.totalPaise, true)}`,
     subtitle,
-    '',
-    `• ${ownerLabel} — ${rupees(input.ownerSharePaise, true)} ✅`,
   ]
+  if (input.mode === 'itemized' && input.dishLines && input.dishLines.length > 0) {
+    lines.push('')
+    for (const d of input.dishLines) {
+      const qTag = d.qty > 1 ? ` ×${d.qty}` : ''
+      lines.push(`- ${d.name}${qTag}: ${rupees(d.amountPaise, true)}`)
+    }
+    if (input.adjustmentPaise && input.adjustmentPaise !== 0) {
+      const adj = input.adjustmentPaise
+      lines.push(
+        adj > 0
+          ? `- Tax & charges: +${rupees(adj, true)} (prorated)`
+          : `- Discount: -${rupees(-adj, true)} (prorated)`,
+      )
+    }
+  }
+  lines.push('')
+  lines.push(`• ${ownerLabel} — ${rupees(input.ownerSharePaise, true)} ✅`)
   const unpaid = input.shares.filter((s) => s.pending_paise > 0)
   for (const s of input.shares) {
     const tag =

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 
 import { pushBack } from '../back.ts'
-import { unsynced, useOutbox } from '../data/outbox.ts'
+import { mergedAttachments, unsynced, useOutbox } from '../data/outbox.ts'
 import { useSnapshot } from '../data/store.ts'
 import { isExpiringSoon } from '../lib/bills.ts'
 import { today } from '../lib/dates.ts'
@@ -29,7 +29,7 @@ export function Drawer({ onClose }: { onClose: () => void }) {
   const email = snap?.account?.email ?? null
   const pendingCount = unsynced(ops)
   const owedPaise = (snap?.splits ?? []).reduce((sum, sp) => sum + sp.pending_paise, 0)
-  const expiringBillsCount = (snap?.attachments ?? []).filter((a) => isExpiringSoon(a, today())).length
+  const expiringBillsCount = mergedAttachments(snap?.attachments, ops).filter((a) => isExpiringSoon(a, today())).length
   const captureActive = Boolean(snap?.devices?.some((d) => !d.revoked_utc))
 
   useEffect(() => pushBack(onClose), [onClose])
@@ -63,7 +63,7 @@ export function Drawer({ onClose }: { onClose: () => void }) {
 
   return (
     <div
-      className="fixed inset-0 z-40 flex justify-start bg-ink/40"
+      className="flash-fade-in fixed inset-0 z-40 flex justify-start bg-scrim"
       role="dialog"
       aria-modal="true"
       aria-label="Menu"
@@ -72,7 +72,7 @@ export function Drawer({ onClose }: { onClose: () => void }) {
       }}
     >
       <aside
-        className="flex h-full w-[min(20.5rem,85vw)] flex-col bg-surface shadow-xl"
+        className="flash-drawer-in flex h-full w-[min(20.5rem,85vw)] flex-col bg-surface shadow-xl"
         onTouchStart={(e) => {
           const t = e.touches[0]
           if (t) start.current = { x: t.clientX, y: t.clientY }

@@ -7,6 +7,7 @@ import {
   buildPayUrl,
   buildUpiUri,
   cleanSplitTitle,
+  computeDishSplit,
   equalSplitPaise,
   formatOwnerDisplayName,
   formatUpiAmount,
@@ -166,4 +167,87 @@ test('WhatsApp group breakdown card and friend DM use real owner name and clean 
   assert.match(nudge, /Hi Rahul! Your share for \*Team dinner\* is ₹200\./)
   assert.match(nudge, /Pay via UPI: https:\/\/flash-expense-tracker\.vercel\.app\/pay\?pa=test%40okaxis&am=200&pn=Test\+Owner/)
   assert.match(nudge, /UPI ID: test@okaxis/)
+})
+
+test('computeDishSplit prorates GST on ₹693 Udupi Darshini Cafe bill in exact integer paise', () => {
+  // Dishes sum to ₹660.00 (66,000p); bill total ₹693.00 (69,300p) -> +₹33.00 GST (+5%)
+  const res = computeDishSplit(
+    69_300,
+    ['f:1', 'f:2'],
+    [
+      { name: 'Masala Dosa', amountPaise: 18_000, eaterIds: ['owner', 'f:1'] }, // 9,000 each
+      { name: 'Paneer Biryani', amountPaise: 26_000, eaterIds: ['f:2'] }, // 26,000
+      { name: 'Filter Coffee', amountPaise: 12_000, eaterIds: ['owner', 'f:1', 'f:2'] }, // 4,000 each
+      { name: 'Fresh Lime Soda', amountPaise: 10_000, eaterIds: ['owner', 'f:1'] }, // 5,000 each
+    ],
+  )
+  // Raw subtotals: owner=18,000, f:1=18,000, f:2=30,000 (sum=66,000)
+  // +5% GST exact: owner=18,900, f:1=18,900, f:2=31,500 (sum=69,300)
+  assert.equal(res.subtotalPaise, 66_000)
+  assert.equal(res.adjustmentPaise, 3_300)
+  assert.equal(res.unassignedCount, 0)
+  assert.equal(res.remainingPaise, 0)
+  assert.equal(res.ownerPaise, 18_900)
+  assert.deepEqual(res.friendPaise, [18_900, 31_500])
+  assert.equal(res.ownerPaise + res.friendPaise[0] + res.friendPaise[1], 69_300)
+})
+
+test('computeDishSplit handles odd-paise totals, discounts, and unassigned dishes cleanly', () => {
+  // Odd prime tax remainder with 3 eaters
+  const odd = computeDishSplit(
+    10_001,
+    ['f:1', 'f:2'],
+    [{ name: 'Thali', amountPaise: 9_000, eaterIds: ['owner', 'f:1', 'f:2'] }],
+  )
+  assert.equal(odd.ownerPaise + odd.friendPaise[0] + odd.friendPaise[1], 10_001)
+  assert.equal(odd.remainingPaise, 0)
+  assert.deepEqual([odd.ownerPaise, ...odd.friendPaise], [3334, 3334, 3333])
+
+  // Discount (-₹200) prorated proportionally across 2 eaters
+  const disc = computeDishSplit(
+    159_950,
+    ['f:1'],
+    [
+      { name: 'Shoes', amountPaise: 119_950, eaterIds: ['owner'] },
+      { name: 'Socks', amountPaise: 60_000, eaterIds: ['f:1'] },
+    ],
+  )
+  assert.equal(disc.adjustmentPaise, -20_000)
+  assert.equal(disc.ownerPaise + disc.friendPaise[0], 159_950)
+  assert.equal(disc.remainingPaise, 0)
+
+  // Unassigned dish blocks completion cleanly
+  const un = computeDishSplit(
+    20_000,
+    ['f:1'],
+    [
+      { name: 'Dosa', amountPaise: 10_000, eaterIds: ['owner'] },
+      { name: 'Coffee', amountPaise: 10_000, eaterIds: [] },
+    ],
+  )
+  assert.equal(un.unassignedCount, 1)
+  assert.equal(un.unassignedPaise, 10_000)
+  assert.equal(un.remainingPaise, 10_000)
+})
+
+test('buildGroupWhatsAppText renders clean itemized dish summary with prorated tax', () => {
+  const txt = buildGroupWhatsAppText({
+    title: 'Udupi Darshini Cafe',
+    totalPaise: 69_300,
+    ownerSharePaise: 18_900,
+    mode: 'itemized',
+    dishLines: [
+      { name: 'Masala Dosa', qty: 2, amountPaise: 18_000 },
+      { name: 'Paneer Biryani', qty: 1, amountPaise: 26_000 },
+    ],
+    adjustmentPaise: 3_300,
+    shares: [
+      { participant_name: 'Rahul', share_paise: 18_900, pending_paise: 18_900, status: 'pending' },
+      { participant_name: 'Priya', share_paise: 31_500, pending_paise: 31_500, status: 'pending' },
+    ],
+    ownerName: 'Test Owner',
+  })
+  assert.match(txt, /- Masala Dosa ×2: ₹180/)
+  assert.match(txt, /- Paneer Biryani: ₹260/)
+  assert.match(txt, /- Tax & charges: \+₹33 \(prorated\)/)
 })

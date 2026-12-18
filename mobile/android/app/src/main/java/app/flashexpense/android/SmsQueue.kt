@@ -27,7 +27,7 @@ import java.util.UUID
  *   synced from the web snapshot for instant offline notifications.
  * - `events`: last 100 diagnostic status entries (codes & counts only).
  */
-class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", null, 9) {
+class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", null, 10) {
     data class Event(val atMs: Long, val type: String, val detail: String)
     data class RecentAlert(
         val notifId: Int,
@@ -40,9 +40,19 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
         val paired: Boolean = false,
     )
 
+    data class LocalBillRef(
+        val localRefKey: String,
+        val galleryUri: String,
+        val displayName: String,
+        val mimeType: String,
+        val savedToGallery: Boolean,
+        val createdAt: Long,
+    )
+
     override fun onCreate(db: SQLiteDatabase) {
         createV3(db)
         createV9Reminders(db)
+        createV10LocalBills(db)
     }
 
     private fun createV3(db: SQLiteDatabase) {
@@ -198,7 +208,22 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
             if (oldVersion < 9) {
                 createV9Reminders(db)
             }
+            if (oldVersion < 10) {
+                createV10LocalBills(db)
+            }
         }
+    }
+
+    private fun createV10LocalBills(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS local_bill_refs (" +
+                "local_ref_key TEXT PRIMARY KEY, " +
+                "gallery_uri TEXT NOT NULL, " +
+                "display_name TEXT NOT NULL, " +
+                "mime_type TEXT NOT NULL, " +
+                "saved_to_gallery INTEGER NOT NULL DEFAULT 1, " +
+                "created_at INTEGER NOT NULL)",
+        )
     }
 
     private fun createV9Reminders(db: SQLiteDatabase) {
@@ -892,6 +917,43 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
             "attachment_id = ?",
             arrayOf(attachmentId.toString()),
         )
+    }
+
+    fun saveLocalBillRef(ref: LocalBillRef) {
+        writableDatabase.insertWithOnConflict(
+            "local_bill_refs",
+            null,
+            ContentValues().apply {
+                put("local_ref_key", ref.localRefKey)
+                put("gallery_uri", ref.galleryUri)
+                put("display_name", ref.displayName)
+                put("mime_type", ref.mimeType)
+                put("saved_to_gallery", if (ref.savedToGallery) 1 else 0)
+                put("created_at", ref.createdAt)
+            },
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    fun getLocalBillRef(localRefKey: String): LocalBillRef? =
+        readableDatabase.rawQuery(
+            "SELECT local_ref_key, gallery_uri, display_name, mime_type, saved_to_gallery, created_at " +
+                "FROM local_bill_refs WHERE local_ref_key = ? LIMIT 1",
+            arrayOf(localRefKey),
+        ).use { c ->
+            if (!c.moveToFirst()) return@use null
+            LocalBillRef(
+                localRefKey = c.getString(0),
+                galleryUri = c.getString(1),
+                displayName = c.getString(2),
+                mimeType = c.getString(3),
+                savedToGallery = c.getInt(4) == 1,
+                createdAt = c.getLong(5),
+            )
+        }
+
+    fun deleteLocalBillRef(localRefKey: String) {
+        writableDatabase.delete("local_bill_refs", "local_ref_key = ?", arrayOf(localRefKey))
     }
 
     private fun toValues(e: QueuedEvent) = ContentValues().apply {

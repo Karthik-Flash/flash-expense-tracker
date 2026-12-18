@@ -474,12 +474,13 @@ All routes require user JWT + `Idempotency-Key` via `ops.write()`, enforce stric
 - `DELETE /api/v1/splits/{split_id}/shares/{share_id}/settle`: reset a share back to `pending`.
 - `GET /api/v1/sync/snapshot`: includes `splits[]` with nested `shares[]` (`pending_paise`, `settled_total_paise`, `status`).
 
-## UpgradePhase 4 Additions — Bills, Return-Window & Warranty Vault (D-179)
+## UpgradePhase 4 / 4.2 Additions — Bills, Return-Window & Warranty Vault (D-179, D-183)
 
-All 5 routes require user JWT (writes use `Idempotency-Key` via `ops.write()`), are strictly scoped to `owner_id`, and are enforced across all **64 OpenAPI routes** in `test_isolation.py`:
-- `GET /api/v1/attachments`: list all bills, return windows, and warranties owned by the caller.
-- `POST /api/v1/transactions/{txn_id}/attachments` (`201`): attach receipt/invoice/warranty metadata (`label`, `merchant_note`, `return_until_date`, `warranty_until_date`) and optional base64-encoded compressed image/PDF (`image/jpeg`, `image/png`, `image/webp`, `application/pdf`, `<= 5 MB`) stored privately under `{owner_id}/{txn_id}/{uuid}.{ext}` in Supabase Storage bucket `receipts`.
-- `PATCH /api/v1/attachments/{attachment_id}`: edit return/warranty dates, label, or note.
-- `GET /api/v1/attachments/{attachment_id}/url`: mint a short-lived signed download URL (5 min) for an owned attachment file (`404` if metadata-only or another user's ID).
-- `DELETE /api/v1/attachments/{attachment_id}`: delete attachment row and best-effort remove its storage object.
-- `GET /api/v1/sync/snapshot`: includes lightweight `attachments[]` metadata (`id`, `transaction_id`, `label`, `merchant_note`, `return_until_date`, `warranty_until_date`, `has_file`, `mime_type`, `size_bytes`) for offline expiry reminders.
+All 5 routes require user JWT (writes use `Idempotency-Key` via `ops.write()`), are strictly scoped to `owner_id`, and are enforced across all **64 OpenAPI routes** in `test_isolation.py`. Since **Phase 4.2 (D-183)**, bill photos stay 100% on-device in the phone's Gallery; the backend stores **metadata only** (zero cloud binary uploads, eliminating `refused` storage errors):
+- `POST /api/v1/transactions` (`201`): accepts an optional inline `attachment` object (`label`, `merchant_note`, `return_until_date`, `warranty_until_date`, `local_ref_key`, `line_items`, `mime_type`) to create a manual transaction and its bill/warranty record in **one atomic idempotent request**.
+- `GET /api/v1/attachments`: list all bills, return windows, and warranties owned by the caller (active transactions only).
+- `POST /api/v1/transactions/{txn_id}/attachments` (`201`): attach receipt/invoice/warranty metadata (`label`, `merchant_note`, `return_until_date`, `warranty_until_date`, `local_ref_key`, `line_items`, optional `mime_type`). Legacy `file_base64` fields from older APKs are accepted and ignored (never uploaded to cloud storage).
+- `PATCH /api/v1/attachments/{attachment_id}`: edit return/warranty dates, label, note, or `line_items`.
+- `GET /api/v1/attachments/{attachment_id}/url`: legacy endpoint; returns a 5-min signed URL only if a pre-Phase-4.2 `storage_path` exists (`404` for local-Gallery/metadata-only rows or another user's ID).
+- `DELETE /api/v1/attachments/{attachment_id}`: delete attachment row (and best-effort remove any legacy `storage_path`).
+- `GET /api/v1/sync/snapshot`: includes lightweight `attachments[]` metadata (`id`, `transaction_id`, `label`, `merchant_note`, `return_until_date`, `warranty_until_date`, `local_ref_key`, `has_local_file`, `line_items`, `has_file`, `mime_type`, `size_bytes`) for offline expiry reminders and dish-by-dish splitting.

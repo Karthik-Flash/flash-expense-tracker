@@ -315,6 +315,12 @@ export interface OwnAccountItem {
 }
 
 /** Bill/receipt/warranty metadata (UpgradePhase 4, D-179). */
+export interface AttachmentLineItem {
+  name: string
+  qty: number
+  amount_paise: number
+}
+
 export interface Attachment {
   id: number
   transaction_id: number
@@ -322,6 +328,9 @@ export interface Attachment {
   merchant_note: string | null
   return_until_date: string | null
   warranty_until_date: string | null
+  local_ref_key?: string | null
+  has_local_file?: boolean
+  line_items?: AttachmentLineItem[]
   has_file: boolean
   mime_type: string | null
   size_bytes: number | null

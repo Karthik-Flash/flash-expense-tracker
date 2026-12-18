@@ -8,9 +8,11 @@ This is the basis for the Play Store privacy policy.
   notification text, raw SMS text, and raw OCR text never leave your device and are never stored
   on our servers. Never one-time passwords (OTPs), never collect/payment requests, never
   promotions, never personal chats.
-- **Bills & warranties (optional).** If you attach a receipt photo or PDF, it is compressed on
-  your phone (≤5 MB) and stored in a private bucket under your account (`{owner_id}/...`), viewed
-  only via short-lived 5-minute signed URLs, and deleted when you delete the bill or your account.
+- **Bills & warranties stay on your phone.** Receipt photos and PDFs are **never uploaded to our
+  servers**. Camera captures save to your phone's Gallery (`Pictures/Flash Bills`, or app-private
+  storage if you toggle "Save to Gallery" off), and Gallery picks keep only a local on-device link.
+  Only lightweight metadata (label, merchant note, return/warranty dates, and optional scanned dish
+  names/amounts) is synced to your account.
 - **Only extracted payment details are synced.** For each parsed payment notification, bank SMS,
   or manual entry, the Android app uploads only structured fields: amount, timestamp, direction,
   bank/UPI app code, account last 4 digits, channel, payee text, canonical payment reference,

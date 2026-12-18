@@ -647,3 +647,9 @@ client on purpose:
   - Live Left Drawer entry with expiring-soon pill; `Expiring` | `Warranties` | `All` tabs with countdown badges (`Return ends in 3d`, `Warranty · 11 mo left`) and full-screen signed-URL receipt viewer.
   - **`Scan receipt`** (on-device ML Kit OCR via Camera/Gallery on Android, compressed file picker on web) prefills amount, merchant, date, and return/warranty deadlines in `+ Add`, and **`Attach bill / warranty`** presets (`7d/10d/30d return`, `6m/1y/2y warranty`) live inside `TxnSheet`.
   - Expiring return windows (`<= 3d`) and warranties (`<= 14d`) appear as dismissible cards in `To-do`, backed by offline local Android `WorkManager` notifications (`<= 2d` return, `<= 7d` warranty).
+
+## UpgradePhase 4.2 Flows (D-182, D-183, D-184, D-185)
+
+- **Local Phone-Gallery Bills (`AddTxn.tsx`, `Bills.tsx`, `BillPreview.tsx`):** `Scan receipt` includes a **Save photo to phone Gallery** toggle (default ON → `Pictures/Flash Bills`; OFF → app-private storage) and shows `"Linked to Gallery photo"` when picking from Gallery. Every local bill card shows a fast offline thumbnail, **View bill** (2× zoomable `BillLightbox`), and **Open in Gallery ↗**.
+- **Optimistic Bills & Smooth Transitions:** `BillsSheet` merges pending outbox inline/attachment ops via `mergedAttachments()` with a `Saving…` pill and top accent shimmer bar, defaulting to `All` when no items are expiring soon. Bottom sheets, Left Drawer, tab transitions, and lightboxes animate via `cubic-bezier(0.22, 1, 0.36, 1)` GPU-composited `transform`/`opacity` (disabled under `prefers-reduced-motion: reduce`).
+- **Inline Bill Viewer & Dish-by-Dish Split (`Split.tsx`):** Transactions with a linked bill display a collapsible **View bill** card (plus **Open in Gallery ↗**) at the top of `SplitView`. Scanned `line_items` auto-populate the **Dishes (N)** tab with tappable `All` and participant chips and an automatic proportional GST/charges/discount summary row.
