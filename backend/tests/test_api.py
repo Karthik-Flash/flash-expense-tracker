@@ -55,7 +55,8 @@ def test_every_data_route_needs_a_login(client) -> None:
     # 5G: Leave as is (set, undo). UpgradePhase 1: structured ingest & device quick actions.
     # UpgradePhase 2: manual txn CRUD (POST/PATCH/DELETE) & own accounts (GET/PUT/DELETE).
     # UpgradePhase 3 (D-173): bill splits (PUT/DELETE split, PUT/DELETE share settle).
-    assert len(data_routes) == 56
+    # UpgradePhase 4 (D-179): attachments & warranties (GET/POST/PATCH/GET url/DELETE).
+    assert len(data_routes) == 61
     for method, path in data_routes:
         if path == "/api/v1/signup":
             continue
