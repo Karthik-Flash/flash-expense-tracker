@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-import type { Snapshot, Split, SplitShare, Txn } from '../api/types.ts'
+import type { Attachment, Snapshot, Split, SplitShare, Txn } from '../api/types.ts'
 import { actions, enqueue, useOutbox } from '../data/outbox.ts'
 import { usePeople, useSnapshot } from '../data/store.ts'
 import { dayLabel } from '../lib/dates.ts'
@@ -10,6 +10,7 @@ import {
   buildGroupWhatsAppText,
   cleanSplitTitle,
   cleanVpa,
+  computeDishSplit,
   currentUpiVpa,
   formatOwnerDisplayName,
   formatUpiAmount,
@@ -21,6 +22,7 @@ import {
 } from '../lib/splits.ts'
 import { useNav } from '../state.tsx'
 import { Button, Money } from '../ui.tsx'
+import { InlineSplitBillCard } from './BillPreview.tsx'
 import { nameOf } from './common.ts'
 
 type UiSplitMode = 'equal' | 'exact' | 'itemized'
@@ -32,6 +34,15 @@ interface DraftFriend {
   locked: boolean
   amountText: string
   paise: number
+}
+
+interface DraftDish {
+  id: number
+  name: string
+  qty: number
+  amountText: string
+  paise: number
+  eaterIds: string[]
 }
 
 const FIELD = 'min-h-11 w-full rounded-xl border border-line bg-bg px-3.5 text-sm text-ink'
@@ -82,8 +93,18 @@ function matchingCredits(transactions: Txn[], txn: Txn | undefined, share: Split
     .slice(0, 5)
 }
 
-/** Spacious Splitwise-style Split manager inside TxnSheet (D-173, D-175, D-178). */
-export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onBack: () => void }) {
+/** Spacious Splitwise-style Split manager inside TxnSheet (D-173, D-175, D-178, D-184). */
+export function SplitView({
+  txn,
+  split,
+  bill,
+  onBack,
+}: {
+  txn: Txn
+  split?: Split
+  bill?: Attachment
+  onBack: () => void
+}) {
   const [load] = useSnapshot()
   const { people } = usePeople()
   const { ops } = useOutbox()
@@ -92,9 +113,13 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
   const ownerDisplayName = formatOwnerDisplayName(snap?.profile?.names)
   const ownerParam = ownerDisplayName === 'Me' ? null : ownerDisplayName
   const defaultTitle = cleanSplitTitle(split?.note, nameOf(txn))
+  const scannedItems = bill?.line_items ?? []
 
   const [editing, setEditing] = useState(!split)
-  const [mode, setMode] = useState<UiSplitMode>(split?.mode === 'itemized' ? 'itemized' : 'equal')
+  const [mode, setMode] = useState<UiSplitMode>(() => {
+    if (split) return split.mode === 'itemized' ? 'itemized' : 'equal'
+    return scannedItems.length > 0 ? 'itemized' : 'equal'
+  })
   const [titleDraft, setTitleDraft] = useState(defaultTitle)
   const [ownerLocked, setOwnerLocked] = useState(false)
   const [ownerText, setOwnerText] = useState(() => (split ? formatUpiAmount(split.owner_share_paise) : ''))
@@ -111,6 +136,16 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
         }))
       : [{ id: 1, name: '', personId: null, locked: false, amountText: '', paise: Math.floor(txn.amount_paise / 2) }],
   )
+  const [dishes, setDishes] = useState<DraftDish[]>(() =>
+    scannedItems.map((it, idx) => ({
+      id: idx + 1,
+      name: it.name,
+      qty: it.qty,
+      amountText: formatUpiAmount(it.amount_paise),
+      paise: it.amount_paise,
+      eaterIds: [],
+    })),
+  )
   const [newFriendName, setNewFriendName] = useState('')
   const [vpaDraft, setVpaDraft] = useState(upiVpa ?? '')
   const [copied, setCopied] = useState(false)
@@ -119,9 +154,25 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
 
   const suggestions = suggestSplitParticipants(people, snap?.splits ?? [], 8)
   const headcount = friends.length + 1
+  const friendSlotIds = friends.map((f) => `f:${f.id}`)
+  const allSlotIds = ['owner', ...friendSlotIds]
+  const usingDishes = mode === 'itemized' && dishes.length > 0
 
-  const balance =
-    mode === 'itemized'
+  const dishCalc = usingDishes
+    ? computeDishSplit(
+        txn.amount_paise,
+        friendSlotIds,
+        dishes.map((d) => ({ name: d.name, amountPaise: d.paise, eaterIds: d.eaterIds })),
+      )
+    : null
+
+  const balance = dishCalc
+    ? {
+        ownerPaise: dishCalc.ownerPaise,
+        friendPaise: dishCalc.friendPaise,
+        remainingPaise: dishCalc.remainingPaise,
+      }
+    : mode === 'itemized'
       ? (() => {
           const fPaise = friends.map((f) => parsePaise(f.amountText) ?? 0)
           const fSum = fPaise.reduce((a, b) => a + b, 0)
@@ -139,18 +190,48 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
         )
 
   const computedOwnerShare = balance.ownerPaise
-  const computedShares = friends.map((f, i) => ({
+  const rawComputedShares = friends.map((f, i) => ({
     participant_name: f.name.trim() || `Friend ${i + 1}`,
     share_paise: balance.friendPaise[i] ?? 0,
     person_id: f.personId,
   }))
+  // In dish mode, skip friends who ate nothing (₹0) so backend share_paise > 0 holds cleanly.
+  const computedShares = usingDishes ? rawComputedShares.filter((s) => s.share_paise > 0) : rawComputedShares
   const allEqual = mode === 'equal' && !ownerLocked && friends.every((f) => !f.locked)
 
   const canSave =
     computedShares.length >= 1 &&
     computedShares.every((s) => s.share_paise > 0) &&
     computedOwnerShare >= 0 &&
-    balance.remainingPaise === 0
+    balance.remainingPaise === 0 &&
+    (!dishCalc || (dishCalc.unassignedCount === 0 && dishCalc.subtotalPaise > 0))
+
+  const toggleDishEater = (dishId: number, slotId: string) => {
+    setDishes((prev) =>
+      prev.map((d) => {
+        if (d.id !== dishId) return d
+        const has = d.eaterIds.includes(slotId)
+        return { ...d, eaterIds: has ? d.eaterIds.filter((x) => x !== slotId) : [...d.eaterIds, slotId] }
+      }),
+    )
+  }
+
+  const toggleDishAll = (dishId: number) => {
+    setDishes((prev) =>
+      prev.map((d) => {
+        if (d.id !== dishId) return d
+        const everyone = allSlotIds.every((id) => d.eaterIds.includes(id))
+        return { ...d, eaterIds: everyone ? [] : [...allSlotIds] }
+      }),
+    )
+  }
+
+  const addDish = () => {
+    setDishes((prev) => {
+      const nextId = (prev.at(-1)?.id ?? 0) + 1
+      return [...prev, { id: nextId, name: '', qty: 1, amountText: '', paise: 0, eaterIds: [] }]
+    })
+  }
 
   const setHeadcount = (nextCount: number) => {
     const clamped = Math.max(2, Math.min(20, nextCount))
@@ -217,6 +298,12 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
         totalPaise: txn.amount_paise,
         ownerSharePaise: computedOwnerShare,
         mode: allEqual ? 'equal' : mode,
+        dishLines: usingDishes
+          ? dishes
+              .filter((d) => d.paise > 0)
+              .map((d) => ({ name: d.name.trim() || 'Item', qty: d.qty, amountPaise: d.paise }))
+          : undefined,
+        adjustmentPaise: dishCalc?.adjustmentPaise,
         shares: computedShares.map((s) => ({
           participant_name: s.participant_name,
           share_paise: s.share_paise,
@@ -270,13 +357,19 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
     })
   }
 
-  const summaryPill = allEqual
-    ? `${rupees(balance.friendPaise[0] ?? computedOwnerShare, true)} / person`
-    : balance.remainingPaise === 0
-      ? '₹0 left to assign'
-      : balance.remainingPaise > 0
-        ? `${rupees(balance.remainingPaise, true)} left`
-        : `${rupees(-balance.remainingPaise, true)} over`
+  const summaryPill = dishCalc
+    ? dishCalc.unassignedCount > 0
+      ? `${dishCalc.unassignedCount} ${dishCalc.unassignedCount === 1 ? 'dish' : 'dishes'} unassigned`
+      : computedShares.length === 0
+        ? 'Assign a dish to a friend'
+        : 'All dishes assigned ✓'
+    : allEqual
+      ? `${rupees(balance.friendPaise[0] ?? computedOwnerShare, true)} / person`
+      : balance.remainingPaise === 0
+        ? '₹0 left to assign'
+        : balance.remainingPaise > 0
+          ? `${rupees(balance.remainingPaise, true)} left`
+          : `${rupees(-balance.remainingPaise, true)} over`
 
   return (
     <div className="flex min-h-[70dvh] flex-col text-sm">
@@ -315,6 +408,8 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
           )}
           <span className="shrink-0 text-xl font-bold tabular-nums">{rupees(txn.amount_paise, true)}</span>
         </div>
+
+        {bill?.local_ref_key && <InlineSplitBillCard bill={bill} />}
 
         {!upiVpa && (
           <div className="rounded-2xl border border-line bg-bg p-3.5">
@@ -491,7 +586,7 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
                 [
                   ['equal', 'Equal'],
                   ['exact', 'Exact ₹'],
-                  ['itemized', 'Itemized'],
+                  ['itemized', dishes.length > 0 ? `Dishes (${dishes.length})` : 'Itemized'],
                 ] as const
               ).map(([m, label]) => (
                 <button
@@ -574,21 +669,29 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
                 <Avatar name={ownerDisplayName} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-base font-medium">{ownerDisplayName}</p>
-                  <p className="text-xs text-muted">{ownerLocked ? 'Locked share' : 'Auto-balanced'}</p>
+                  <p className="text-xs text-muted">
+                    {usingDishes ? 'From assigned dishes' : ownerLocked ? 'Locked share' : 'Auto-balanced'}
+                  </p>
                 </div>
-                <input
-                  inputMode="decimal"
-                  aria-label="Your share in rupees"
-                  value={ownerLocked ? ownerText : formatUpiAmount(computedOwnerShare)}
-                  onChange={(e) => {
-                    const v = e.target.value
-                    setOwnerText(v)
-                    setOwnerLocked(v.trim() !== '')
-                    setOwnerPaise(parsePaise(v) ?? 0)
-                    if (mode === 'equal' && v.trim() !== '') setMode('exact')
-                  }}
-                  className="min-h-11 w-28 rounded-xl border border-line bg-surface px-3 text-right text-base font-semibold tabular-nums"
-                />
+                {usingDishes ? (
+                  <span className="min-w-20 text-right text-base font-semibold tabular-nums text-ink">
+                    {rupees(computedOwnerShare, true)}
+                  </span>
+                ) : (
+                  <input
+                    inputMode="decimal"
+                    aria-label="Your share in rupees"
+                    value={ownerLocked ? ownerText : formatUpiAmount(computedOwnerShare)}
+                    onChange={(e) => {
+                      const v = e.target.value
+                      setOwnerText(v)
+                      setOwnerLocked(v.trim() !== '')
+                      setOwnerPaise(parsePaise(v) ?? 0)
+                      if (mode === 'equal' && v.trim() !== '') setMode('exact')
+                    }}
+                    className="min-h-11 w-28 rounded-xl border border-line bg-surface px-3 text-right text-base font-semibold tabular-nums"
+                  />
+                )}
               </div>
 
               {friends.map((f, idx) => (
@@ -604,16 +707,22 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
                     placeholder={`Friend ${idx + 1}`}
                     className="min-h-11 min-w-0 flex-1 bg-transparent text-base font-medium text-ink outline-none"
                   />
-                  <input
-                    inputMode="decimal"
-                    aria-label={`${f.name || `Friend ${idx + 1}`} share in rupees`}
-                    value={f.locked || mode === 'itemized' ? f.amountText : formatUpiAmount(balance.friendPaise[idx] ?? 0)}
-                    onChange={(e) => editFriendAmount(f.id, e.target.value)}
-                    placeholder="0"
-                    className={`min-h-11 w-28 rounded-xl border px-3 text-right text-base font-semibold tabular-nums ${
-                      f.locked ? 'border-accent bg-surface' : 'border-line bg-surface'
-                    }`}
-                  />
+                  {usingDishes ? (
+                    <span className="min-w-20 text-right text-base font-semibold tabular-nums text-ink">
+                      {rupees(balance.friendPaise[idx] ?? 0, true)}
+                    </span>
+                  ) : (
+                    <input
+                      inputMode="decimal"
+                      aria-label={`${f.name || `Friend ${idx + 1}`} share in rupees`}
+                      value={f.locked || mode === 'itemized' ? f.amountText : formatUpiAmount(balance.friendPaise[idx] ?? 0)}
+                      onChange={(e) => editFriendAmount(f.id, e.target.value)}
+                      placeholder="0"
+                      className={`min-h-11 w-28 rounded-xl border px-3 text-right text-base font-semibold tabular-nums ${
+                        f.locked ? 'border-accent bg-surface' : 'border-line bg-surface'
+                      }`}
+                    />
+                  )}
                   {friends.length > 1 && (
                     <button
                       type="button"
@@ -646,6 +755,128 @@ export function SplitView({ txn, split, onBack }: { txn: Txn; split?: Split; onB
                 </Button>
               </form>
             </div>
+
+            {mode === 'itemized' && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold tracking-wide text-muted uppercase">
+                    {dishes.length > 0 ? 'Tap who had each dish' : 'Split by dish (optional)'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={addDish}
+                    className="min-h-9 rounded-full border border-line bg-bg px-3 text-xs font-medium text-accent active:bg-press"
+                  >
+                    + Add dish
+                  </button>
+                </div>
+
+                {dishes.map((dish, dIdx) => {
+                  const everyone = allSlotIds.every((id) => dish.eaterIds.includes(id))
+                  const unassigned = dish.paise > 0 && dish.eaterIds.length === 0
+                  return (
+                    <div
+                      key={dish.id}
+                      className={`rounded-2xl border p-3.5 ${
+                        unassigned ? 'border-accent/45 bg-bg' : 'border-line bg-bg'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <input
+                          value={dish.name}
+                          onChange={(e) =>
+                            setDishes((prev) =>
+                              prev.map((row) => (row.id === dish.id ? { ...row, name: e.target.value } : row)),
+                            )
+                          }
+                          placeholder={`Dish ${dIdx + 1}`}
+                          aria-label={`Dish ${dIdx + 1} name`}
+                          className="min-h-10 min-w-0 flex-1 bg-transparent text-sm font-semibold text-ink outline-none"
+                        />
+                        {dish.qty > 1 && (
+                          <span className="shrink-0 rounded-md bg-surface px-1.5 py-0.5 text-[0.6875rem] font-medium text-muted">
+                            ×{dish.qty}
+                          </span>
+                        )}
+                        <input
+                          inputMode="decimal"
+                          value={dish.amountText}
+                          onChange={(e) => {
+                            const raw = e.target.value
+                            setDishes((prev) =>
+                              prev.map((row) =>
+                                row.id === dish.id ? { ...row, amountText: raw, paise: parsePaise(raw) ?? 0 } : row,
+                              ),
+                            )
+                          }}
+                          placeholder="0"
+                          aria-label={`${dish.name || `Dish ${dIdx + 1}`} price in rupees`}
+                          className="min-h-10 w-24 rounded-xl border border-line bg-surface px-2.5 text-right text-sm font-semibold tabular-nums"
+                        />
+                        <button
+                          type="button"
+                          aria-label="Remove dish"
+                          onClick={() => setDishes((prev) => prev.filter((row) => row.id !== dish.id))}
+                          className="flex size-8 shrink-0 items-center justify-center rounded-lg text-xs text-muted active:bg-press"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          aria-pressed={everyone}
+                          onClick={() => toggleDishAll(dish.id)}
+                          className={`min-h-8 rounded-full border px-2.5 text-xs font-medium transition ${
+                            everyone
+                              ? 'border-accent bg-accent text-on-accent'
+                              : 'border-line bg-surface text-muted'
+                          }`}
+                        >
+                          All
+                        </button>
+                        {[
+                          { id: 'owner', label: ownerDisplayName },
+                          ...friends.map((f, i) => ({ id: `f:${f.id}`, label: f.name.trim() || `Friend ${i + 1}` })),
+                        ].map((p) => {
+                          const picked = dish.eaterIds.includes(p.id)
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              aria-pressed={picked}
+                              onClick={() => toggleDishEater(dish.id, p.id)}
+                              className={`min-h-8 rounded-full border px-3 text-xs font-medium transition ${
+                                picked
+                                  ? 'border-accent bg-accent/15 text-accent'
+                                  : 'border-line bg-surface text-ink'
+                              }`}
+                            >
+                              {p.label}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )
+                })}
+
+                {dishCalc && dishCalc.adjustmentPaise !== 0 && (
+                  <div className="flex items-center justify-between rounded-xl border border-line bg-surface px-3.5 py-2.5 text-xs">
+                    <span className="text-muted">
+                      {dishCalc.adjustmentPaise > 0
+                        ? 'Tax / charges split proportionally'
+                        : 'Discount split proportionally'}
+                    </span>
+                    <span className={`font-semibold tabular-nums ${dishCalc.adjustmentPaise > 0 ? 'text-ink' : 'text-positive'}`}>
+                      {dishCalc.adjustmentPaise > 0
+                        ? `+${rupees(dishCalc.adjustmentPaise, true)}`
+                        : `-${rupees(-dishCalc.adjustmentPaise, true)}`}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
 
             <p className="text-xs text-muted">
               Spent stays {rupees(txn.amount_paise, true)}. Linked friend paybacks lower your Net once settled.

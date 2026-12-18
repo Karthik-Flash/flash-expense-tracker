@@ -10,7 +10,7 @@
 import { useSyncExternalStore } from 'react'
 
 import { ApiError, type Api, type SendRequest } from '../api/client.ts'
-import type { Category, CreditAnswer, LabelSummary, PartyKind, Person, PersonRole, Rule, Sender, SenderAnswer, Settings, Snapshot, Transfer, Txn } from '../api/types.ts'
+import type { Attachment, AttachmentLineItem, Category, CreditAnswer, LabelSummary, PartyKind, Person, PersonRole, Rule, Sender, SenderAnswer, Settings, Snapshot, Transfer, Txn } from '../api/types.ts'
 import { deleteOp, putOp, readOutbox } from './local.ts'
 import { asksSoFar, dataState, onApplied, onReset, refresh } from './store.ts'
 
@@ -789,7 +789,7 @@ export const actions = {
     const name = identifier.name ?? 'Identifier'
     return { kind: `Separate ${name}`, item: p.name ?? 'Person', choice: `Separate ${name}`, method: 'DELETE', path: `/people/${identifier.txn_id}/join`, body: null, targets: { people: [p.key] } }
   },
-  /** UpgradePhase 2: fast offline-safe manual transaction creation, deletion, and own accounts. */
+  /** UpgradePhase 2 / 4.2: fast offline-safe manual transaction creation (with optional atomic inline attachment). */
   createManualTxn(input: {
     direction: 'debit' | 'credit'
     amount_paise: number
@@ -799,24 +799,35 @@ export const actions = {
     category_name?: string
     label_id: number | null
     channel: 'cash' | 'upi' | 'card' | 'bank_transfer' | 'other'
+    attachment?: {
+      label: string
+      merchant_note?: string | null
+      return_until_date?: string | null
+      warranty_until_date?: string | null
+      local_ref_key?: string | null
+      line_items?: AttachmentLineItem[]
+      mime_type?: string | null
+    } | null
   }): NewOp {
     const label = input.counterparty?.trim() || (input.direction === 'credit' ? 'Manual credit' : 'Cash expense')
+    const body: Record<string, unknown> = {
+      direction: input.direction,
+      amount_paise: input.amount_paise,
+      counterparty: input.counterparty?.trim() || null,
+      txn_time_utc: input.txn_time_utc,
+      category: input.category || null,
+      label_id: input.label_id,
+      channel: input.channel,
+    }
+    if (input.attachment) body.attachment = input.attachment
     return {
-      kind: input.direction === 'credit' ? 'Manual credit' : 'Manual expense',
+      kind: input.direction === 'credit' ? 'Manual credit' : input.attachment ? 'Bill & expense' : 'Manual expense',
       item: label,
       choice: input.category_name ?? 'Saved',
       slug: input.category ?? undefined,
       method: 'POST',
       path: '/transactions',
-      body: {
-        direction: input.direction,
-        amount_paise: input.amount_paise,
-        counterparty: input.counterparty?.trim() || null,
-        txn_time_utc: input.txn_time_utc,
-        category: input.category || null,
-        label_id: input.label_id,
-        channel: input.channel,
-      },
+      body,
       targets: {},
     }
   },
@@ -913,7 +924,7 @@ export const actions = {
       targets: { txns: [txnId] },
     }
   },
-  /** UpgradePhase 4 (D-179): bills, return-window & warranty attachments via outbox. */
+  /** UpgradePhase 4 / 4.2 (D-179, D-183): metadata-only local-Gallery bills & warranties via outbox. */
   createAttachment(
     txnId: number,
     item: string,
@@ -922,7 +933,8 @@ export const actions = {
       merchant_note?: string | null
       return_until_date?: string | null
       warranty_until_date?: string | null
-      file_base64?: string | null
+      local_ref_key?: string | null
+      line_items?: AttachmentLineItem[]
       mime_type?: string | null
     },
   ): NewOp {
@@ -944,6 +956,7 @@ export const actions = {
       merchant_note?: string | null
       return_until_date?: string | null
       warranty_until_date?: string | null
+      line_items?: AttachmentLineItem[]
     },
   ): NewOp {
     return {
@@ -1019,4 +1032,115 @@ export function deletedTxnIds(ops: Op[]): Set<number> {
     }
   }
   return gone
+}
+
+export interface OptimisticAttachment extends Attachment {
+  pending?: boolean
+  failed?: boolean
+  pendingOp?: Op
+  pendingAmountPaise?: number
+  pendingTimeUtc?: string
+}
+
+/** Merge server attachments with pending outbox creates (including atomic inline manual txn bills),
+ *  patches, and deletes so Bills & Warranties never flashes empty while syncing (Phase 4.2, D-185). */
+export function mergedAttachments(server: readonly Attachment[] | undefined, ops: Op[]): OptimisticAttachment[] {
+  const goneAtt = new Set<number>()
+  const goneTxn = deletedTxnIds(ops)
+  const patches = new Map<number, Partial<Attachment>>()
+  for (const op of ops) {
+    if (op.state === 'failed') continue
+    if (op.method === 'DELETE' && /^\/attachments\/\d+$/.test(op.path)) {
+      goneAtt.add(Number(op.path.slice('/attachments/'.length)))
+    } else if (op.method === 'PATCH' && /^\/attachments\/\d+$/.test(op.path) && op.body && typeof op.body === 'object') {
+      const id = Number(op.path.slice('/attachments/'.length))
+      patches.set(id, { ...patches.get(id), ...(op.body as Partial<Attachment>) })
+    }
+  }
+
+  const base: OptimisticAttachment[] = (server ?? [])
+    .filter((a) => !goneAtt.has(a.id) && !goneTxn.has(a.transaction_id))
+    .map((a) => {
+      const p = patches.get(a.id)
+      return p ? { ...a, ...p, pending: true } : a
+    })
+
+  const pending: OptimisticAttachment[] = []
+  for (const op of ops) {
+    if (op.method !== 'POST') continue
+    const isFailed = op.state === 'failed'
+    if (op.path === '/transactions') {
+      const b = op.body as {
+        amount_paise?: number
+        counterparty?: string | null
+        txn_time_utc?: string
+        attachment?: {
+          label?: string
+          merchant_note?: string | null
+          return_until_date?: string | null
+          warranty_until_date?: string | null
+          local_ref_key?: string | null
+          line_items?: AttachmentLineItem[]
+          mime_type?: string | null
+        } | null
+      } | null
+      if (!b?.attachment) continue
+      const att = b.attachment
+      pending.push({
+        id: -op.seq,
+        transaction_id: -op.seq,
+        label: att.label || 'Receipt',
+        merchant_note: att.merchant_note ?? b.counterparty ?? op.item,
+        return_until_date: att.return_until_date ?? null,
+        warranty_until_date: att.warranty_until_date ?? null,
+        local_ref_key: att.local_ref_key ?? null,
+        has_local_file: Boolean(att.local_ref_key),
+        line_items: att.line_items ?? [],
+        has_file: false,
+        mime_type: att.mime_type ?? null,
+        size_bytes: null,
+        created_at: op.created_at,
+        updated_at: op.created_at,
+        pending: !isFailed,
+        failed: isFailed,
+        pendingOp: op,
+        pendingAmountPaise: b.amount_paise,
+        pendingTimeUtc: b.txn_time_utc || op.created_at,
+      })
+    } else if (/^\/transactions\/\d+\/attachments$/.test(op.path)) {
+      const txnId = Number(op.path.slice('/transactions/'.length).split('/', 1)[0])
+      if (goneTxn.has(txnId)) continue
+      const att = op.body as {
+        label?: string
+        merchant_note?: string | null
+        return_until_date?: string | null
+        warranty_until_date?: string | null
+        local_ref_key?: string | null
+        line_items?: AttachmentLineItem[]
+        mime_type?: string | null
+      } | null
+      if (!att) continue
+      pending.push({
+        id: -op.seq,
+        transaction_id: txnId,
+        label: att.label || 'Receipt',
+        merchant_note: att.merchant_note ?? op.item,
+        return_until_date: att.return_until_date ?? null,
+        warranty_until_date: att.warranty_until_date ?? null,
+        local_ref_key: att.local_ref_key ?? null,
+        has_local_file: Boolean(att.local_ref_key),
+        line_items: att.line_items ?? [],
+        has_file: false,
+        mime_type: att.mime_type ?? null,
+        size_bytes: null,
+        created_at: op.created_at,
+        updated_at: op.created_at,
+        pending: !isFailed,
+        failed: isFailed,
+        pendingOp: op,
+      })
+    }
+  }
+
+  return [...pending.reverse(), ...base]
 }

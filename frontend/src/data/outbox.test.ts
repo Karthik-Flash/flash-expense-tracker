@@ -13,6 +13,7 @@ import {
   backoffDelay,
   discard,
   drain,
+  mergedAttachments,
   enqueue,
   markFor,
   markText,
@@ -323,4 +324,62 @@ test('D-156: Leave as is and This is income are outbox writes; To-do drops a lef
   assert.deepEqual(v.merchants.map((m) => m.name), ['Other Shop'])
   assert.deepEqual(v.senders.map((x) => x.id), ['s_2'])
   assert.equal(v.waiting.length, 2) // both show under "Waiting to sync"
+})
+
+test('D-185: mergedAttachments projects pending inline manual bills, patches, and hides deletes immediately', () => {
+  const mk = (seq: number, n: ReturnType<typeof actions.createManualTxn> | ReturnType<typeof actions.deleteAttachment>): Op =>
+    ({ ...n, seq, op_id: `op-${seq}`, created_at: '2026-12-18T10:00:00Z', state: 'pending', attempts: 0, last_error: '', key_reused: false, confirmed_at: null }) as Op
+
+  const add = actions.createManualTxn({
+    direction: 'debit',
+    amount_paise: 69_300,
+    counterparty: 'Udupi Darshini Cafe',
+    txn_time_utc: '2026-12-18T10:00:00Z',
+    category: 'food_drinks',
+    label_id: null,
+    channel: 'upi',
+    attachment: {
+      label: 'Receipt',
+      merchant_note: 'Udupi Darshini Cafe',
+      local_ref_key: 'ref-abc',
+      line_items: [{ name: 'Masala Dosa', qty: 2, amount_paise: 18_000 }],
+      mime_type: 'image/jpeg',
+    },
+  })
+  const del = actions.deleteAttachment(5, 'Old Bill')
+  const server = [
+    {
+      id: 5,
+      transaction_id: 50,
+      label: 'Invoice',
+      merchant_note: 'Old Bill',
+      return_until_date: null,
+      warranty_until_date: null,
+      has_file: false,
+      mime_type: null,
+      size_bytes: null,
+      created_at: null,
+      updated_at: null,
+    },
+    {
+      id: 6,
+      transaction_id: 60,
+      label: 'Receipt',
+      merchant_note: 'Kept Bill',
+      return_until_date: '2026-12-25',
+      warranty_until_date: null,
+      has_file: false,
+      mime_type: null,
+      size_bytes: null,
+      created_at: null,
+      updated_at: null,
+    },
+  ]
+  const out = mergedAttachments(server, [mk(1, add), mk(2, del)])
+  assert.equal(out.length, 2)
+  assert.equal(out[0].merchant_note, 'Udupi Darshini Cafe')
+  assert.equal(out[0].pending, true)
+  assert.equal(out[0].local_ref_key, 'ref-abc')
+  assert.equal(out[0].pendingAmountPaise, 69_300)
+  assert.equal(out[1].id, 6)
 })
