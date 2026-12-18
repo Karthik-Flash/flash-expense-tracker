@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import app.flashexpense.android.parser.CachedReminder
 import app.flashexpense.android.parser.MoneyAndTime
 import app.flashexpense.android.parser.ParsedEvent
 import java.util.UUID
@@ -26,7 +27,7 @@ import java.util.UUID
  *   synced from the web snapshot for instant offline notifications.
  * - `events`: last 100 diagnostic status entries (codes & counts only).
  */
-class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", null, 8) {
+class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", null, 9) {
     data class Event(val atMs: Long, val type: String, val detail: String)
     data class RecentAlert(
         val notifId: Int,
@@ -41,6 +42,7 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
 
     override fun onCreate(db: SQLiteDatabase) {
         createV3(db)
+        createV9Reminders(db)
     }
 
     private fun createV3(db: SQLiteDatabase) {
@@ -193,7 +195,23 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
                     db.execSQL("ALTER TABLE recent_notifs ADD COLUMN notif_when_ms INTEGER NOT NULL DEFAULT 0")
                 }
             }
+            if (oldVersion < 9) {
+                createV9Reminders(db)
+            }
         }
+    }
+
+    private fun createV9Reminders(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS attachment_reminders (" +
+                "attachment_id INTEGER PRIMARY KEY, " +
+                "label TEXT NOT NULL, " +
+                "merchant TEXT NOT NULL, " +
+                "return_until TEXT, " +
+                "warranty_until TEXT, " +
+                "notified_return INTEGER NOT NULL DEFAULT 0, " +
+                "notified_warranty INTEGER NOT NULL DEFAULT 0)",
+        )
     }
 
     /**
@@ -800,8 +818,80 @@ class SmsQueue(context: Context) : SQLiteOpenHelper(context, "flash_queue.db", n
             execSQL("DELETE FROM pending_actions")
             execSQL("DELETE FROM merchant_cache")
             execSQL("DELETE FROM category_cache")
+            execSQL("DELETE FROM attachment_reminders")
             execSQL("DELETE FROM events")
         }
+    }
+
+    /** Sync lightweight attachment return/warranty dates locally, preserving already-notified flags. */
+    fun replaceAttachmentReminders(items: List<CachedReminder>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val prev = HashMap<Long, Pair<Boolean, Boolean>>()
+            db.rawQuery(
+                "SELECT attachment_id, notified_return, notified_warranty FROM attachment_reminders",
+                null,
+            ).use { c ->
+                while (c.moveToNext()) {
+                    prev[c.getLong(0)] = (c.getInt(1) == 1) to (c.getInt(2) == 1)
+                }
+            }
+            db.execSQL("DELETE FROM attachment_reminders")
+            for (item in items) {
+                val (nr, nw) = prev[item.attachmentId] ?: (false to false)
+                db.insertWithOnConflict(
+                    "attachment_reminders",
+                    null,
+                    ContentValues().apply {
+                        put("attachment_id", item.attachmentId)
+                        put("label", item.label)
+                        put("merchant", item.merchant)
+                        put("return_until", item.returnUntilDate)
+                        put("warranty_until", item.warrantyUntilDate)
+                        put("notified_return", if (nr) 1 else 0)
+                        put("notified_warranty", if (nw) 1 else 0)
+                    },
+                    SQLiteDatabase.CONFLICT_REPLACE,
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun attachmentReminders(): List<CachedReminder> =
+        readableDatabase.rawQuery(
+            "SELECT attachment_id, label, merchant, return_until, warranty_until, notified_return, notified_warranty " +
+                "FROM attachment_reminders",
+            null,
+        ).use { c ->
+            val out = ArrayList<CachedReminder>()
+            while (c.moveToNext()) {
+                out.add(
+                    CachedReminder(
+                        attachmentId = c.getLong(0),
+                        label = c.getString(1),
+                        merchant = c.getString(2),
+                        returnUntilDate = c.getString(3),
+                        warrantyUntilDate = c.getString(4),
+                        notifiedReturn = c.getInt(5) == 1,
+                        notifiedWarranty = c.getInt(6) == 1,
+                    ),
+                )
+            }
+            out
+        }
+
+    fun markReminderNotified(attachmentId: Long, kind: String) {
+        val col = if (kind == "return") "notified_return" else "notified_warranty"
+        writableDatabase.update(
+            "attachment_reminders",
+            ContentValues().apply { put(col, 1) },
+            "attachment_id = ?",
+            arrayOf(attachmentId.toString()),
+        )
     }
 
     private fun toValues(e: QueuedEvent) = ContentValues().apply {

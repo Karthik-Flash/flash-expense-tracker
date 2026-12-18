@@ -11,6 +11,9 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import app.flashexpense.android.parser.CategoryEngine
+import app.flashexpense.android.parser.ExpiryReminders
+import app.flashexpense.android.parser.MoneyAndTime
+import java.time.Instant
 import kotlin.math.abs
 
 /**
@@ -327,4 +330,48 @@ object Notify {
     }
 
     fun notificationId(txnId: Long): Int = (txnId % 100_000_000L).toInt() * 2 + 10
+
+    /**
+     * Check locally cached return-window (<=2d) and warranty (<=7d) deadlines and fire a clean
+     * one-shot local notification without waking Render (UpgradePhase 4, D-180).
+     */
+    fun postExpiryReminders(context: Context, queue: SmsQueue, nowMs: Long = System.currentTimeMillis()): Int {
+        if (!allowed(context)) return 0
+        channel(context)
+        val todayIst = Instant.ofEpochMilli(nowMs).atOffset(MoneyAndTime.IST).toLocalDate().toString()
+        val due = ExpiryReminders.dueReminders(queue.attachmentReminders(), todayIst)
+        if (due.isEmpty()) return 0
+        val manager = NotificationManagerCompat.from(context)
+        var posted = 0
+        for (item in due) {
+            val notifId = 900_000_000 + (item.attachmentId % 10_000_000L).toInt() * 2 +
+                if (item.kind == "return") 0 else 1
+            val intent = Intent(context, MainActivity::class.java)
+                .setAction("app.flashexpense.android.EXPIRY_$notifId")
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            val pi = PendingIntent.getActivity(
+                context,
+                notifId,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val notif = NotificationCompat.Builder(context, CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat_flash)
+                .setAutoCancel(true)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setContentIntent(pi)
+                .setContentTitle(item.title)
+                .setContentText(item.text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(item.text))
+                .build()
+            try {
+                manager.notify(notifId, notif)
+                queue.markReminderNotified(item.attachmentId, item.kind)
+                posted++
+            } catch (_: SecurityException) {
+                break
+            }
+        }
+        return posted
+    }
 }
