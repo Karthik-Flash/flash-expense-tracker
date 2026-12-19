@@ -303,7 +303,7 @@ Additive. RLS on the three new tables.
 
 | Table or column | What | Constraints |
 | --------------- | ---- | ----------- |
-| `parties.category` | The owner's default category for the party (slug, null: none) | |
+| `parties.category` | The owner's default category for the party (slug, null: none); `parties.category_rule_since_utc` (`0025`, D-193: nullable UTC timestamp — when set by `scope: "future"`, rule applies only to `txn_time_utc >= category_rule_since_utc`; `DELETE /rules/{party_id}` clears both) | |
 | `owner_categories` | `transaction_id` (primary key), `category`, `decided_at`, `source`: the owner's decision on one transaction | |
 | `labels` | `name`, `source`: a label the owner made (D-056) | UNIQUE (`owner_id`, `name`) |
 | `txn_labels` | `transaction_id` (primary key), `label_id`, `source` | one label per transaction |

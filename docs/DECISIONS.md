@@ -2721,3 +2721,45 @@ Phase 4.4 (`client.ts`, `http.ts`, `outbox.ts`, `scrollLock.ts`, `state.tsx`, `u
   and `request_error`. Top status bar displays `Waking up server…` after 3 s online even when cached
   data is shown, renders explicit labels + tappable `Refresh` on failure, and logs the last failure
   (`kind`, `httpStatus`, `code`, sanitized `endpoint`, IST timestamp, message) inside `Sync, Speed & Diagnostics`.
+
+## D-191 Portal `Sheet` to `document.body` and fix `.flash-tab-in` containing-block trap (2026-12-19)
+
+Phase 4.5 (`frontend/src/ui.tsx`, `frontend/src/index.css`, `frontend/src/view.test.ts`):
+- `.flash-tab-in` on `<main>` previously ended at `transform: translate3d(0, 0, 0)` with
+  `will-change: transform, opacity`, making `<main>` a CSS containing block for `position: fixed`
+  descendants. On long `Transactions` lists (thousands of pixels tall), `TxnSheet` positioned at
+  the bottom of `<main>` far offscreen while `lockScroll()` locked the body.
+- Permanent dual fix: `Sheet` now renders via `createPortal(..., document.body)` (matching
+  `BillLightbox`, D-186) AND `@keyframes flash-tab-in` ends at `transform: none` with `will-change`
+  removed. Guarded by a regression test in `view.test.ts`.
+
+## D-192 Clean 3-way credit flow & `Income / Received` totals (2026-12-19)
+
+Phase 4.5 (`backend/app/api/devices.py`, `frontend/src/screens/Transactions.tsx`, `Answers.tsx`, `Todo.tsx`, `Home.tsx`, `Analytics.tsx`, `common.ts`):
+- Separates incoming credits cleanly into three unmistakable choices:
+  1. **Paid back** (`paid_back` / `payback`): offsets `Spent` (`Net = Spent - Paid back`).
+  2. **Income / Received** (`income`): counted in `Summary.income_paise` and
+     `Analytics.months[].income_paise`, rendered in positive green (never crossed out with
+     `line-through`), displayed on `Home` and `Insights` without altering `Spent` or `Paid back`.
+  3. **Ignore / Self-transfer** (`not_paid_back` / `ignored` / `self_transfer`): crossed out as
+     `Not counted` and omitted from totals.
+- Adds `"income"` to `QuickAction` / `QUICK_TO_CREDIT` on `/api/v1/ingest/transactions` and
+  `/api/v1/ingest/actions` (backward-compatible with `payback_yes` and `payback_no`).
+
+## D-193 Safe category rule scope (`future`) & live local impact preview (2026-12-19)
+
+Phase 4.5 (`0025_party_rule_since.py`, `models.py`, `reconcile.py`, `recompute.py`, `categorise.py`, `owner_actions.py`, `v1.py`, `lib/categoryScope.ts`, `outbox.ts`, `Transactions.tsx`, `Insights.tsx`):
+- Adds nullable `parties.category_rule_since_utc` (`DateTime(timezone=True)`, `NULL` for existing
+  all-history rules). `PUT /api/v1/transactions/{txn_id}/category` now accepts
+  `scope IN ('transaction', 'txn', 'future', 'merchant')`:
+  - `transaction` / `txn`: per-transaction `OwnerCategory` override only.
+  - `future`: sets `Party.category = slug` and `Party.category_rule_since_utc = txn.txn_time_utc`,
+    so `categorise()` applies `OWNER_party` only to transactions with `txn_time_utc >= since_utc`
+    and leaves every older transaction untouched.
+  - `merchant`: sets `Party.category = slug` and clears `category_rule_since_utc = NULL`.
+- `DELETE /api/v1/rules/{party_id}` clears both `category` and `category_rule_since_utc`;
+  `profile.rules` exposes `since_utc` and scopes covered payment counts accordingly.
+- Frontend computes a zero-network Impact Preview Card locally from the snapshot (`categoryScope.ts`),
+  showing affected payment count, total paise, existing categories, an expandable 5-row preview, and
+  smart defaults prioritizing safe choices (`Just this payment` / `This + upcoming payments`) when a
+  payee spans multiple categories.

@@ -41,7 +41,7 @@ owner's transaction, label or sender is "404 not found".
 | GET | `/api/v1/senders?status=to_confirm\|confirmed\|ignored\|all` | Senders of paybacks, uncertain credits, income and ignored credits, newest credit first, then the higher `txn_id` (5B-1) |
 | PUT | `/api/v1/senders/{id}` | `{"answer": "friend"}`, `{"answer": "income", "label": "..."}` or `{"answer": "ignore"}` |
 | DELETE | `/api/v1/senders/{id}` | Forget the answer: the sender is to confirm again |
-| PUT | `/api/v1/transactions/{id}/category` | `{"category": slug, "scope": "merchant" \| "transaction"}` |
+| PUT | `/api/v1/transactions/{id}/category` | `{"category": slug, "scope": "merchant" \| "future" \| "transaction" \| "txn"}` (`future`: this + upcoming via `parties.category_rule_since_utc`, D-193) |
 | PUT | `/api/v1/transactions/{id}/label` | `{"label_id"}`, or `{"new_label": name}` to attach the label of that name, made in the same write when the owner has none (any case, spaces tidied; D-110: a label made offline can be picked again before it syncs): at most one label per transaction |
 | DELETE | `/api/v1/transactions/{id}/label` | Remove the label (also when there is none) |
 | PUT | `/api/v1/people/{txn}/name` | `{"name"}`: name the person of transaction `txn` (D-096) |
@@ -451,7 +451,7 @@ Applies a one-tap notification answer (`{"client_event_hash": "...", "action": "
 ## UpgradePhase 2 Additions (D-164, D-165, D-166)
 
 - **Extended Device Quick Actions (`POST /api/v1/ingest/transactions`, `POST /api/v1/ingest/actions`):**
-  - `quick_action` / `action` now supports `"payback_yes" | "payback_no" | "set_category" | "ignore"`.
+  - `quick_action` / `action` now supports `"payback_yes" | "payback_no" | "income" | "set_category" | "ignore"`.
   - `"set_category"` requires a valid `CATEGORIES` slug (`quick_category` on batch events, `category` on `/ingest/actions`) and optional scope (`"merchant" | "txn" | "transaction"`).
 - **Manual Transaction CRUD (user JWT + `Idempotency-Key` via `ops.write`, CORS `METHODS` includes `PATCH`):**
   - `POST /api/v1/transactions` (`201`): create a manual transaction (`direction`, `amount_paise`, `counterparty`, `txn_time_utc`, `category`, `label_id`, `channel`).
