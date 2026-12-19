@@ -182,7 +182,7 @@ export function TxnList({ txns, title, empty = 'No transactions.' }: { txns: Txn
                 paise={t.amount_paise}
                 credit={isCredit(t)}
                 exact
-                className={t.role === 'duplicate' || t.role === 'ignored' ? 'text-muted line-through' : ''}
+                className={t.role === 'duplicate' || t.role === 'ignored' || t.role === 'self_transfer' ? 'text-muted line-through' : ''}
               />
             </RowButton>
             )
@@ -282,7 +282,9 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
               />
             )}
           </dl>
-          {sender && asksPaidBack(txn, sender) && <PaidBack s={sender} txn={txn} server={load.status === 'ready' ? load.data.profile?.credit_answers?.[String(txn.id)] : undefined} />}
+          {((sender && asksPaidBack(txn, sender)) || (txn.direction === 'credit' && txn.id > 0 && ['payback', 'uncertain', 'income', 'ignored', 'self_transfer'].includes(txn.role))) && (
+            <PaidBack s={sender} txn={txn} server={load.status === 'ready' ? load.data.profile?.credit_answers?.[String(txn.id)] : undefined} />
+          )}
           {paybacks.length > 0 && (
             <ul className="mt-3 space-y-1 text-sm" aria-label="Paid back">
               {paybacks.map((line) => <li key={line} className="wrap-break-word">{line}</li>)}
@@ -518,20 +520,29 @@ export function Pending({ op }: { op: Op }) {
   )
 }
 
-/** Paid back / Not paid back on a credit (D-134, D-149): "Just this one" answers this credit
- *  only and beats the person-level answer; "Always for <name>" is the To-do sender answer
- *  (Friend / Ignore), the same outbox action, so it clears To-do and the other way round. */
-function PaidBack({ s, txn, server }: { s: Sender; txn: Txn; server: CreditAnswer | undefined }) {
+/** 3-way credit classification (D-134, D-149, D-192):
+ *  - Paid back (`paid_back` / `friend`): offsets Spent (`Net = Spent - Paid back`)
+ *  - Income / Received (`income`): counted cleanly in Income / Received (NOT crossed out)
+ *  - Ignore / Self-transfer (`not_paid_back` / `ignore`): excluded & crossed out as Not counted */
+function PaidBack({ s, txn, server }: { s: Sender | undefined; txn: Txn; server: CreditAnswer | undefined }) {
   const { ops } = useOutbox()
-  const mark = senderMark(ops, [s.id])
+  const mark = s ? senderMark(ops, [s.id]) : undefined
   const one = creditMark(ops, txn.id)
   const waiting = mark && mark.state !== 'failed' ? (mark.body as { answer?: string } | null)?.answer : undefined
-  const person = waiting ?? (s.status === 'to_confirm' ? null : s.role === 'payback' ? 'friend' : s.role === 'ignored' ? 'ignore' : s.role)
+  const person = s
+    ? (waiting ?? (s.status === 'to_confirm' ? null : s.role === 'payback' ? 'friend' : s.role === 'ignored' ? 'ignore' : s.role))
+    : txn.role === 'payback'
+      ? 'friend'
+      : txn.role === 'income'
+        ? 'income'
+        : txn.role === 'ignored' || txn.role === 'self_transfer'
+          ? 'ignore'
+          : null
   const pending = one && one.state !== 'failed' ? ((one.body as { answer?: CreditAnswer } | null)?.answer ?? null) : undefined
   const mine = pending === undefined ? (server ?? null) : pending
   const now = mine === 'paid_back' ? 'friend' : mine === 'not_paid_back' ? 'ignore' : mine === 'income' ? 'income' : person
   const [asking, setAsking] = useState<'friend' | 'ignore' | 'income' | null>(null)
-  const who = s.display_name ?? 'this sender'
+  const who = s?.display_name ?? nameOf(txn)
   const item = nameOf(txn)
   const justThis = (a: 'friend' | 'ignore' | 'income') => {
     setAsking(null)
@@ -539,29 +550,34 @@ function PaidBack({ s, txn, server }: { s: Sender; txn: Txn; server: CreditAnswe
   }
   const always = (a: 'friend' | 'ignore' | 'income') => {
     setAsking(null)
-    // "Always from <name>" as income: the To-do answer Income, with a plain label.
+    if (!s) return justThis(a)
     void enqueue(actions.answerSender(s, a === 'income' ? { answer: 'income', label: 'Income' } : { answer: a }))
   }
-  const words = { friend: 'Paid back', ignore: 'Not paid back', income: 'Income' }
-  const pressed = 'aria-pressed:border-accent aria-pressed:font-medium'
-  const others = s.count === 1 ? `the 1 credit from ${who}` : `all ${s.count} credits from ${who}`
+  const tap = (a: 'friend' | 'ignore' | 'income') => (s ? setAsking(a) : justThis(a))
+  const words = { friend: 'Paid back', income: 'Income / Received', ignore: 'Ignore / Self-transfer' }
+  const pressed = 'aria-pressed:border-accent aria-pressed:bg-press aria-pressed:font-medium aria-pressed:text-accent'
+  const others = s ? (s.count === 1 ? `the 1 credit from ${who}` : `all ${s.count} credits from ${who}`) : ''
   return (
     <div className="mt-4 text-sm">
-      <p className="text-muted">Is this money paid back to you?</p>
-      <div className="mt-2 grid grid-cols-2 gap-2" role="group" aria-label="Paid back?">
-        <button type="button" aria-pressed={now === 'friend'} className={`min-h-11 rounded-lg border border-line bg-surface px-3 ${pressed}`} onClick={() => setAsking('friend')}>Paid back</button>
-        <button type="button" aria-pressed={now === 'ignore'} className={`min-h-11 rounded-lg border border-line bg-surface px-3 ${pressed}`} onClick={() => setAsking('ignore')}>Not paid back</button>
-        <button type="button" aria-pressed={now === 'income'} className={`col-span-2 min-h-11 rounded-lg border border-line bg-surface px-3 ${pressed}`} onClick={() => setAsking('income')}>This is income</button>
+      <p className="text-muted">How should this money in be counted?</p>
+      <div className="mt-2 grid grid-cols-2 gap-2" role="group" aria-label="How should this money in be counted?">
+        <button type="button" aria-pressed={now === 'friend'} className={`min-h-11 rounded-lg border border-line bg-surface px-3 ${pressed}`} onClick={() => tap('friend')}>Paid back</button>
+        <button type="button" aria-pressed={now === 'income'} className={`min-h-11 rounded-lg border border-line bg-surface px-3 ${pressed}`} onClick={() => tap('income')}>Income / Received</button>
+        <button type="button" aria-pressed={now === 'ignore'} className={`col-span-2 min-h-11 rounded-lg border border-line bg-surface px-3 ${pressed}`} onClick={() => tap('ignore')}>Ignore / Self-transfer</button>
       </div>
-      {mine ? (
+      {mine && s ? (
         <p className="mt-1 text-xs text-muted">
           Answered for this credit only.{' '}
           <button type="button" className="min-h-11 text-accent underline underline-offset-2" onClick={() => void enqueue(actions.answerCredit(txn, null, item))}>Use the answer for {who}</button>
         </p>
       ) : (
-        now === 'income' && <p className="mt-1 text-xs text-muted">Answered as income ({s.income_label ?? 'no label'}): counted in Income.</p>
+        now === 'income' && (
+          <p className="mt-1 text-xs text-muted">
+            Counted in Income / Received{s?.income_label ? ` (${s.income_label})` : ''}; does not change Spent or Paid back.
+          </p>
+        )
       )}
-      {asking && (
+      {asking && s && (
         <div className="mt-2 rounded-lg border border-line px-3 py-2" role="alert">
           <p>{words[asking]}: for which credits?</p>
           <div className="mt-2 grid gap-2">

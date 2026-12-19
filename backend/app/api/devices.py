@@ -57,9 +57,9 @@ MAX_BODY_BYTES = 2048
 SMS_SOURCES = ("sms_backup", SOURCE)  # where the newest SMS the server has comes from
 Status = Literal["stored", "duplicate", "refused_not_bank", "refused_filtered"]
 EventStatus = Literal["stored", "merged", "duplicate"]
-QuickAction = Literal["payback_yes", "payback_no", "set_category", "ignore"]
+QuickAction = Literal["payback_yes", "payback_no", "income", "set_category", "ignore"]
 QuickScope = Literal["merchant", "txn", "transaction"]
-QUICK_TO_CREDIT = {"payback_yes": "paid_back", "payback_no": "not_paid_back"}
+QUICK_TO_CREDIT = {"payback_yes": "paid_back", "payback_no": "not_paid_back", "income": "income"}
 
 
 def token_hash(token: str) -> str:

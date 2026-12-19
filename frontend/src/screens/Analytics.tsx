@@ -233,9 +233,10 @@ function Named({ name, detail }: { name: string; detail: string }) {
   )
 }
 
-/** Spent per month as bars, then a table with Invested, Paid back and Net beside it. */
+/** Spent per month as bars, then a table with Invested, Paid back, Net (and Income when > 0). */
 function MonthBars({ a }: { a: Data }) {
   const top = Math.max(1, ...a.months.map((m) => m.spent_paise))
+  const hasIncome = a.months.some((m) => m.income_paise > 0)
   const W = 24
   const H = 96
   const width = a.months.length * W
@@ -270,6 +271,7 @@ function MonthBars({ a }: { a: Data }) {
               <th scope="col" className="py-1 font-normal">Spent</th>
               <th scope="col" className="py-1 font-normal">Invested</th>
               <th scope="col" className="py-1 font-normal">Paid back</th>
+              {hasIncome && <th scope="col" className="py-1 font-normal">Income</th>}
               <th scope="col" className="py-1 font-normal">Net</th>
             </tr>
           </thead>
@@ -280,6 +282,11 @@ function MonthBars({ a }: { a: Data }) {
                 <td className="py-1.5 pl-1 whitespace-nowrap">{rupees(m.spent_paise)}</td>
                 <td className="py-1.5 pl-1 whitespace-nowrap">{rupees(m.invested_paise)}</td>
                 <td className="py-1.5 pl-1 whitespace-nowrap">{rupees(m.paid_back_paise)}</td>
+                {hasIncome && (
+                  <td className={`py-1.5 pl-1 whitespace-nowrap ${m.income_paise > 0 ? 'text-positive' : 'text-muted'}`}>
+                    {m.income_paise > 0 ? `+${rupees(m.income_paise)}` : '–'}
+                  </td>
+                )}
                 <td className="py-1.5 pl-1 font-medium whitespace-nowrap">{rupees(m.net_paise)}</td>
               </tr>
             ))}
@@ -330,7 +337,9 @@ function Categories({ a }: { a: Data }) {
 
 function Stats({ a }: { a: Data }) {
   const s = a.stats
+  const totalIncome = a.months.reduce((sum, m) => sum + m.income_paise, 0)
   const rows: [string, string][] = [
+    ...(totalIncome > 0 ? ([['Income / Received', `+${rupees(totalIncome)}`]] as [string, string][]) : []),
     ['Average a day', `${rupees(s.per_day_paise)} over ${groupIndian(s.days)} ${s.days === 1 ? 'day' : 'days'}`],
     ['Payments', groupIndian(s.payments)],
     ['Biggest payment', s.biggest ? `${rupees(s.biggest.amount_paise, true)}, ${s.biggest.name}, ${dayLabel(s.biggest.time_utc)}` : '–'],

@@ -1611,3 +1611,81 @@ def test_paid_back_quick_action_persists_across_recompute_and_merges(
         assert by_id[tid]["role"] == "payback", tid
         assert by_id[tid]["role_basis"] == "owner", tid
         assert snap["profile"]["credit_answers"].get(str(tid)) == "paid_back"
+
+
+def test_income_quick_action_persists_across_recompute_and_counts_in_income_only(
+    client, db_engine, token
+) -> None:
+    """D-192: quick_action='income' (inline & /ingest/actions) keeps role='income' across
+    recompute, counts in summary.income_paise, and never alters Spent or Paid back."""
+    import uuid
+
+    from tests.apiclient import get
+
+    t_base = WHEN + timedelta(days=38)
+    month = t_base.strftime("%Y-%m")
+    h1 = "21" + "a" * 62
+    h2 = "22" + "b" * 62
+
+    ev1 = _event(
+        h1,
+        source="notification",
+        bank="GPAY",
+        direction="credit",
+        amount_paise=250_000,
+        account_last4=None,
+        counterparty="TEST EMPLOYER INC",
+        reference=None,
+        utr_norm=None,
+        when=t_base,
+        received_at=t_base,
+        time_inferred=False,
+    )
+    r1 = _upload_events(client, token, ev1)
+    assert r1.status_code == 200
+    tid1 = r1.json()["new_transactions"][0]["id"]
+
+    act = client.post(
+        "/api/v1/ingest/actions",
+        headers={"Authorization": f"Bearer {token}", "Idempotency-Key": str(uuid.uuid4())},
+        json={"client_event_hash": h1, "action": "income"},
+    )
+    assert act.status_code == 200, act.text
+
+    ev2 = _event(
+        h2,
+        source="sms",
+        bank="HDFC",
+        direction="credit",
+        amount_paise=150_000,
+        account_last4="0001",
+        counterparty="TEST FAMILY SENDER",
+        reference="612300008811",
+        utr_norm="612300008811",
+        when=t_base + timedelta(minutes=2),
+        received_at=t_base + timedelta(minutes=2),
+        time_inferred=False,
+        quick_action="income",
+    )
+    r2 = _upload_events(client, token, ev2)
+    assert r2.status_code == 200
+    tid2 = r2.json()["new_transactions"][0]["id"]
+
+    # Force a full recompute directly and confirm income persists cleanly.
+    with sessionmaker(db_engine)() as s:
+        from app.pipeline.recompute import recompute
+
+        owner_a = s.scalar(select(Transaction.owner_id).where(Transaction.id == tid1))
+        recompute(s, owner_a, trigger="manual")
+
+    snap = get(client, "/api/v1/sync/snapshot").json()
+    by_id = {t["id"]: t for t in snap["transactions"]}
+    for tid in (tid1, tid2):
+        assert by_id[tid]["role"] == "income"
+        assert by_id[tid]["role_basis"] == "owner"
+        assert snap["profile"]["credit_answers"].get(str(tid)) == "income"
+
+    m = next(x for x in snap["months"] if x["month"] == month)
+    assert m["summary"]["income_paise"] == 400_000
+    assert m["summary"]["spent_paise"] == 0
+    assert m["summary"]["paid_back_paise"] == 0

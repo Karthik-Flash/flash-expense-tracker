@@ -6,26 +6,26 @@ import { Button } from '../ui.tsx'
 export type AnswerKey = 'friend' | 'family' | 'self' | 'income' | 'investment' | 'ignore'
 
 const NAME: Record<AnswerKey, string> = {
-  friend: 'Friend',
+  friend: 'Paid back',
+  income: 'Income / Received',
+  ignore: 'Ignore',
   family: 'Family',
   self: "It's me",
-  income: 'Income',
   investment: 'Investments',
-  ignore: 'Ignore',
 }
 const pressable =
-  'min-h-10 flex-1 basis-20 rounded-full border border-line bg-bg px-3 text-sm font-medium text-ink transition active:bg-press aria-pressed:border-accent aria-pressed:bg-press aria-pressed:text-accent'
+  'min-h-10 flex-1 basis-24 rounded-full border border-line bg-bg px-3 text-sm font-medium text-ink transition active:bg-press aria-pressed:border-accent aria-pressed:bg-press aria-pressed:text-accent'
 
-/** Friend, Family, It's me, and More… (Income, Investments, Ignore) (D-117, D-118). When the
- *  app thinks the person may be the owner or an investment (`warn`), Friend and Family ask
- *  once: "This looks like your own account. Count it as Friend anyway?" */
+/** 3-way credit classification: Paid back, Income / Received, Ignore, plus More… (It's me,
+ *  Family, Investments) (D-117, D-118, D-192). When the app thinks the person may be the owner
+ *  or an investment (`warn`), Paid back and Family ask once before confirming. */
 export function AnswerButtons({ label, current, warn, onAnswer }: {
   label: string
   current?: AnswerKey
   warn?: PartyKind
   onAnswer: (answer: AnswerKey) => void
 }) {
-  const [more, setMore] = useState(current === 'income' || current === 'investment' || current === 'ignore')
+  const [more, setMore] = useState(current === 'family' || current === 'self' || current === 'investment')
   const [confirm, setConfirm] = useState<AnswerKey | null>(null)
   if (confirm) {
     const what = warn === 'self' ? 'your own account' : 'an investment'
@@ -58,14 +58,14 @@ export function AnswerButtons({ label, current, warn, onAnswer }: {
   return (
     <div className="space-y-2" role="group" aria-label={label}>
       <div className="flex flex-wrap gap-2">
-        {(['friend', 'family', 'self'] as const).map(button)}
+        {(['friend', 'income', 'ignore'] as const).map(button)}
         {!more && (
           <button type="button" className={pressable} aria-expanded={false} onClick={() => setMore(true)}>
             More…
           </button>
         )}
       </div>
-      {more && <div className="flex flex-wrap gap-2">{(['income', 'investment', 'ignore'] as const).map(button)}</div>}
+      {more && <div className="flex flex-wrap gap-2">{(['self', 'family', 'investment'] as const).map(button)}</div>}
     </div>
   )
 }

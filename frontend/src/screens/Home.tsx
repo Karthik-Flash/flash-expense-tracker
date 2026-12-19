@@ -141,7 +141,7 @@ function SummaryView({ m, txns }: { m: MonthData; txns: Txn[] }) {
       // Private mode: the choice lasts for this page.
     }
   }
-  const empty = s.spent_paise === 0 && s.categories.length === 0 && s.to_confirm.amount_paise === 0
+  const empty = s.spent_paise === 0 && s.categories.length === 0 && s.to_confirm.amount_paise === 0 && s.income_paise === 0
   if (empty) return <Empty>Nothing recorded in {monthLabel(s.month)}.</Empty>
   const base = new Map(s.previous.categories.map((c) => [c.slug, c.amount_paise]))
   const compared = s.previous.categories.length > 0
@@ -157,6 +157,11 @@ function SummaryView({ m, txns }: { m: MonthData; txns: Txn[] }) {
           <span className="whitespace-nowrap">Spent {rupees(s.spent_paise)}</span> ·{' '}
           <span className="whitespace-nowrap">Paid back {rupees(s.paid_back_paise)}</span>
         </p>
+        {s.income_paise > 0 && (
+          <p className="mt-1 text-sm font-medium text-positive tabular-nums">
+            Income / Received +{rupees(s.income_paise)}
+          </p>
+        )}
         {investedLine(s) && <p className="mt-1 text-sm text-muted tabular-nums">{investedLine(s)}</p>}
         {compared && <p className="mt-1 text-sm text-muted">{comparison(m.changes.spent_paise, s.previous)}</p>}
       </div>
