@@ -1,6 +1,7 @@
 // Shared pieces: rows, money, icons, month switcher, bottom sheet, states. Calm and plain.
 
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 
 import { rupees } from './lib/money.ts'
 import { monthLabel, shiftMonth } from './lib/dates.ts'
@@ -304,7 +305,7 @@ export function Sheet({ title, onClose, tall = false, children }: { title: strin
       unlock()
     }
   }, [])
-  return (
+  const overlay = (
     <div className="fixed inset-0 z-30 flex items-end justify-center">
       <button type="button" aria-label="Close" className="flash-fade-in absolute inset-0 touch-none bg-scrim" onClick={onClose} />
       <div
@@ -325,6 +326,8 @@ export function Sheet({ title, onClose, tall = false, children }: { title: strin
       </div>
     </div>
   )
+  // Render into document.body so no ancestor transform/will-change on <main> can hijack fixed positioning (D-191).
+  return typeof document !== 'undefined' ? createPortal(overlay, document.body) : overlay
 }
 
 function Waking() {
