@@ -301,8 +301,8 @@ def set_category(
     session: Session, owner_id: uuid.UUID, txn_id: int, slug: str, scope: str, source: str
 ) -> None:
     """Category rule scopes (D-193):
-    - `merchant`: party default for all non-overridden history + future (`category_rule_since_utc=None`).
-    - `future`: party default for this transaction + all newer/upcoming ones (`category_rule_since_utc=t.txn_time_utc`).
+    - `merchant`: party default for all non-overridden history + future (`since_utc=None`).
+    - `future`: party default for this + newer/upcoming payments (`since_utc=t.txn_time_utc`).
     - `transaction` / `txn`: one-off override on this transaction only; party default untouched.
     """
     if slug not in CATEGORIES:
