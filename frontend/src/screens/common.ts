@@ -20,7 +20,7 @@ export function roleText(t: Txn): string {
         ? 'Money in from a person, not part of Spent: counts as paid back'
         : 'Money in from a person, not part of Spent: counts as paid back once you confirm it in To-do'
     case 'income':
-      return 'Income'
+      return 'Income / Received (counted separately from Spent)'
     case 'uncertain':
       return 'To confirm'
     case 'self_transfer':
@@ -43,8 +43,9 @@ export function subtitle(t: Txn): string {
   if (t.role === 'spend' || t.role === 'card_bill_counted') return t.category_name
   if (t.role === 'refund') return `Refund · ${t.category_name}`
   if (t.role === 'payback') return t.role_basis === 'owner' ? 'Paid back' : 'Money in, to confirm'
-  if (t.role === 'income') return 'Income'
+  if (t.role === 'income') return 'Income / Received'
   if (t.role === 'uncertain') return 'To confirm'
+  if (t.role === 'self_transfer') return 'Self-transfer · Not counted'
   return 'Not counted'
 }
 

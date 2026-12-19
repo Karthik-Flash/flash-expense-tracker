@@ -241,6 +241,7 @@ class Party:
     income: bool = False  # an income source: pocket money, stipend, salary
     texts: tuple[str, ...] = ()
     category: str | None = None  # the owner's default category for this party (a slug)
+    category_rule_since_utc: datetime | None = None  # None: all history; else >= this UTC time
 
     def __post_init__(self) -> None:
         if self.kind not in PARTY_KINDS:

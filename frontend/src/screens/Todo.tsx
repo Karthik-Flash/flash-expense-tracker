@@ -414,8 +414,20 @@ function SenderRow({ s, answered = false, warn }: { s: Sender; answered?: boolea
             if (!rule.error) answer({ answer: 'income', label: rule.name })
           }}
         >
-          <label className="block text-xs text-muted" htmlFor={`family-${s.id}`}>Income, labelled (1 to 30 characters)</label>
-          <div className="mt-1.5 flex flex-wrap gap-2">
+          <label className="block text-xs text-muted" htmlFor={`family-${s.id}`}>Income / Received label (1 to 30 characters)</label>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {(['Income', 'Salary', 'Family', 'Gift'] as const).map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setFamily(preset)}
+                className={`min-h-8 rounded-full border px-2.5 text-xs ${family === preset ? 'border-accent bg-press font-medium text-accent' : 'border-line bg-bg text-muted'}`}
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+          <div className="mt-2 flex flex-wrap gap-2">
             <input
               id={`family-${s.id}`}
               value={family}

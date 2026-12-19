@@ -6,7 +6,19 @@ Status, open items and where things are. Updated after every task. The commands 
 
 ## Status
 
-**Cold-start resilience & explicit failure UX implemented on `fix/cold-start-waking-ux-explicit-errors`** (19 Dec 2026):
+**Phase 4.5 Pre-Launch Polish implemented on `fix/phase4.5-txn-click-income-cat-scope`** (19 Dec 2026):
+Fixed `Transactions` tab row clicks opening `TxnSheet` offscreen on long lists by portaling `Sheet`
+to `document.body` (`ui.tsx`) and ending `.flash-tab-in` at `transform: none` without `will-change`
+(`index.css`, D-191); upgraded incoming credits to a clean 3-way flow (`Paid back` | `Income /
+Received` | `Ignore / Self-transfer`) across `Transactions.tsx`, `Answers.tsx`, `Todo.tsx`, and
+`POST /api/v1/ingest/actions` (`action: "income"`), keeping `income` credits uncrossed in positive
+green and displaying `Income / Received` totals on `Home` and `Insights` without altering `Spent`
+or `Paid back` (D-192); and added Alembic migration `0025_party_rule_since.py`
+(`parties.category_rule_since_utc`) powering `scope: "future"` ("This + upcoming payments") plus a
+zero-network local Impact Preview Card with smart safe-first defaults for mixed-category payees in
+`Transactions.tsx` (`lib/categoryScope.ts`, D-193).
+
+**Cold-start resilience & explicit failure UX merged to `main`** (19 Dec 2026):
 Added inner-CORS `ErrorBoundary` in `backend/app/main.py` mapping SQLAlchemy DB connectivity
 errors (`OperationalError`, `InterfaceError`, pool `TimeoutError`) to `HTTP 503`
 `{"detail": "Database temporarily unavailable", "code": "db_unavailable"}` and unhandled

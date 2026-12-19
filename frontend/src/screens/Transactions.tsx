@@ -13,6 +13,7 @@ import { Button, CategoryTile, Empty, Freshness, Header, Icon, Loaded, Money, Mo
 import { asksPaidBack, countsInSpent, inCategory, investmentTag, labelName, leftFor, matches, monthTxns, partyWord, paybackLines, personKey, senderOfCredit } from './derive.ts'
 import { isCredit, nameOf, roleText, subtitle } from './common.ts'
 import { daysUntil, formatCountdown } from '../lib/bills.ts'
+import { computeCategoryImpact } from '../lib/categoryScope.ts'
 import { takeSplitOpen } from '../lib/splits.ts'
 import { InlineSplitBillCard } from './BillPreview.tsx'
 import { AttachBillView } from './Bills.tsx'
@@ -182,7 +183,7 @@ export function TxnList({ txns, title, empty = 'No transactions.' }: { txns: Txn
                 paise={t.amount_paise}
                 credit={isCredit(t)}
                 exact
-                className={t.role === 'duplicate' || t.role === 'ignored' ? 'text-muted line-through' : ''}
+                className={t.role === 'duplicate' || t.role === 'ignored' || t.role === 'self_transfer' ? 'text-muted line-through' : ''}
               />
             </RowButton>
             )
@@ -282,7 +283,9 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
               />
             )}
           </dl>
-          {sender && asksPaidBack(txn, sender) && <PaidBack s={sender} txn={txn} server={load.status === 'ready' ? load.data.profile?.credit_answers?.[String(txn.id)] : undefined} />}
+          {((sender && asksPaidBack(txn, sender)) || (txn.direction === 'credit' && txn.id > 0 && ['payback', 'uncertain', 'income', 'ignored', 'self_transfer'].includes(txn.role))) && (
+            <PaidBack s={sender} txn={txn} server={load.status === 'ready' ? load.data.profile?.credit_answers?.[String(txn.id)] : undefined} />
+          )}
           {paybacks.length > 0 && (
             <ul className="mt-3 space-y-1 text-sm" aria-label="Paid back">
               {paybacks.map((line) => <li key={line} className="wrap-break-word">{line}</li>)}
@@ -408,19 +411,28 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
       {step.kind === 'scope' && (() => {
         const picked = cats.find((c) => c.slug === step.slug)
         if (!picked) return null
+        const gone = deletedTxnIds(ops)
+        const allTxns = load.status === 'ready' ? load.data.transactions.filter((t) => !gone.has(t.id)) : []
         return (
-          <div className="space-y-2 px-4 py-4">
-            <p className="text-sm text-muted">{picked.name}</p>
-            <div className="grid gap-2">
-              <Button onClick={() => save(actions.setCategory(txn, picked, 'transaction', item))}>Just this payment</Button>
-              {txn.display_name && (
-                <Button kind="primary" onClick={() => save(actions.setCategory(txn, picked, 'merchant', item))}>
-                  All payments to {txn.display_name}
-                </Button>
-              )}
-            </div>
-            <p className="text-xs text-muted">"All payments" covers past and future payments to them. Undo it in Insights, Your rules.</p>
-          </div>
+          <CategoryScopeStep
+            txn={txn}
+            picked={picked}
+            item={item}
+            person={person ? { key: person.key, name: shownName(ops, person) } : undefined}
+            allTxns={allTxns}
+            onBack={() => setStep({ kind: 'category' })}
+            onPick={(scope) =>
+              save(
+                actions.setCategory(
+                  txn,
+                  picked,
+                  scope,
+                  item,
+                  person ? { key: person.key, name: shownName(ops, person) } : undefined,
+                ),
+              )
+            }
+          />
         )
       })()}
       {step.kind === 'label' && (
@@ -518,20 +530,29 @@ export function Pending({ op }: { op: Op }) {
   )
 }
 
-/** Paid back / Not paid back on a credit (D-134, D-149): "Just this one" answers this credit
- *  only and beats the person-level answer; "Always for <name>" is the To-do sender answer
- *  (Friend / Ignore), the same outbox action, so it clears To-do and the other way round. */
-function PaidBack({ s, txn, server }: { s: Sender; txn: Txn; server: CreditAnswer | undefined }) {
+/** 3-way credit classification (D-134, D-149, D-192):
+ *  - Paid back (`paid_back` / `friend`): offsets Spent (`Net = Spent - Paid back`)
+ *  - Income / Received (`income`): counted cleanly in Income / Received (NOT crossed out)
+ *  - Ignore / Self-transfer (`not_paid_back` / `ignore`): excluded & crossed out as Not counted */
+function PaidBack({ s, txn, server }: { s: Sender | undefined; txn: Txn; server: CreditAnswer | undefined }) {
   const { ops } = useOutbox()
-  const mark = senderMark(ops, [s.id])
+  const mark = s ? senderMark(ops, [s.id]) : undefined
   const one = creditMark(ops, txn.id)
   const waiting = mark && mark.state !== 'failed' ? (mark.body as { answer?: string } | null)?.answer : undefined
-  const person = waiting ?? (s.status === 'to_confirm' ? null : s.role === 'payback' ? 'friend' : s.role === 'ignored' ? 'ignore' : s.role)
+  const person = s
+    ? (waiting ?? (s.status === 'to_confirm' ? null : s.role === 'payback' ? 'friend' : s.role === 'ignored' ? 'ignore' : s.role))
+    : txn.role === 'payback'
+      ? 'friend'
+      : txn.role === 'income'
+        ? 'income'
+        : txn.role === 'ignored' || txn.role === 'self_transfer'
+          ? 'ignore'
+          : null
   const pending = one && one.state !== 'failed' ? ((one.body as { answer?: CreditAnswer } | null)?.answer ?? null) : undefined
   const mine = pending === undefined ? (server ?? null) : pending
   const now = mine === 'paid_back' ? 'friend' : mine === 'not_paid_back' ? 'ignore' : mine === 'income' ? 'income' : person
   const [asking, setAsking] = useState<'friend' | 'ignore' | 'income' | null>(null)
-  const who = s.display_name ?? 'this sender'
+  const who = s?.display_name ?? nameOf(txn)
   const item = nameOf(txn)
   const justThis = (a: 'friend' | 'ignore' | 'income') => {
     setAsking(null)
@@ -539,29 +560,34 @@ function PaidBack({ s, txn, server }: { s: Sender; txn: Txn; server: CreditAnswe
   }
   const always = (a: 'friend' | 'ignore' | 'income') => {
     setAsking(null)
-    // "Always from <name>" as income: the To-do answer Income, with a plain label.
+    if (!s) return justThis(a)
     void enqueue(actions.answerSender(s, a === 'income' ? { answer: 'income', label: 'Income' } : { answer: a }))
   }
-  const words = { friend: 'Paid back', ignore: 'Not paid back', income: 'Income' }
-  const pressed = 'aria-pressed:border-accent aria-pressed:font-medium'
-  const others = s.count === 1 ? `the 1 credit from ${who}` : `all ${s.count} credits from ${who}`
+  const tap = (a: 'friend' | 'ignore' | 'income') => (s ? setAsking(a) : justThis(a))
+  const words = { friend: 'Paid back', income: 'Income / Received', ignore: 'Ignore / Self-transfer' }
+  const pressed = 'aria-pressed:border-accent aria-pressed:bg-press aria-pressed:font-medium aria-pressed:text-accent'
+  const others = s ? (s.count === 1 ? `the 1 credit from ${who}` : `all ${s.count} credits from ${who}`) : ''
   return (
     <div className="mt-4 text-sm">
-      <p className="text-muted">Is this money paid back to you?</p>
-      <div className="mt-2 grid grid-cols-2 gap-2" role="group" aria-label="Paid back?">
-        <button type="button" aria-pressed={now === 'friend'} className={`min-h-11 rounded-lg border border-line bg-surface px-3 ${pressed}`} onClick={() => setAsking('friend')}>Paid back</button>
-        <button type="button" aria-pressed={now === 'ignore'} className={`min-h-11 rounded-lg border border-line bg-surface px-3 ${pressed}`} onClick={() => setAsking('ignore')}>Not paid back</button>
-        <button type="button" aria-pressed={now === 'income'} className={`col-span-2 min-h-11 rounded-lg border border-line bg-surface px-3 ${pressed}`} onClick={() => setAsking('income')}>This is income</button>
+      <p className="text-muted">How should this money in be counted?</p>
+      <div className="mt-2 grid grid-cols-2 gap-2" role="group" aria-label="How should this money in be counted?">
+        <button type="button" aria-pressed={now === 'friend'} className={`min-h-11 rounded-lg border border-line bg-surface px-3 ${pressed}`} onClick={() => tap('friend')}>Paid back</button>
+        <button type="button" aria-pressed={now === 'income'} className={`min-h-11 rounded-lg border border-line bg-surface px-3 ${pressed}`} onClick={() => tap('income')}>Income / Received</button>
+        <button type="button" aria-pressed={now === 'ignore'} className={`col-span-2 min-h-11 rounded-lg border border-line bg-surface px-3 ${pressed}`} onClick={() => tap('ignore')}>Ignore / Self-transfer</button>
       </div>
-      {mine ? (
+      {mine && s ? (
         <p className="mt-1 text-xs text-muted">
           Answered for this credit only.{' '}
           <button type="button" className="min-h-11 text-accent underline underline-offset-2" onClick={() => void enqueue(actions.answerCredit(txn, null, item))}>Use the answer for {who}</button>
         </p>
       ) : (
-        now === 'income' && <p className="mt-1 text-xs text-muted">Answered as income ({s.income_label ?? 'no label'}): counted in Income.</p>
+        now === 'income' && (
+          <p className="mt-1 text-xs text-muted">
+            Counted in Income / Received{s?.income_label ? ` (${s.income_label})` : ''}; does not change Spent or Paid back.
+          </p>
+        )
       )}
-      {asking && (
+      {asking && s && (
         <div className="mt-2 rounded-lg border border-line px-3 py-2" role="alert">
           <p>{words[asking]}: for which credits?</p>
           <div className="mt-2 grid gap-2">
@@ -574,6 +600,126 @@ function PaidBack({ s, txn, server }: { s: Sender; txn: Txn; server: CreditAnswe
       )}
       {one && <Pending op={one} />}
       {mark && <Pending op={mark} />}
+    </div>
+  )
+}
+
+/** Category scope picker with live local impact preview & safe smart defaults (D-193). */
+function CategoryScopeStep({
+  txn,
+  picked,
+  item,
+  person,
+  allTxns,
+  onBack,
+  onPick,
+}: {
+  txn: Txn
+  picked: { slug: string; name: string }
+  item: string
+  person?: { key: string; name: string }
+  allTxns: Txn[]
+  onBack: () => void
+  onPick: (scope: 'transaction' | 'future' | 'merchant') => void
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const payeeName = person?.name || txn.display_name || item
+  const canRule = Boolean(txn.display_name || txn.person_id)
+  const impact = computeCategoryImpact(txn, allTxns, picked.slug)
+  const mixed = impact.layout === 'safe_first'
+  const catsPreview =
+    impact.existingCategories.length <= 3
+      ? impact.existingCategories.join(', ')
+      : `${impact.existingCategories.slice(0, 3).join(', ')} +${impact.existingCategories.length - 3}`
+
+  return (
+    <div className="space-y-3.5 px-4 py-4 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <button type="button" onClick={onBack} className="min-h-10 text-sm font-medium text-accent">
+          ← Categories
+        </button>
+        <div className="flex items-center gap-2">
+          <CategoryTile slug={picked.slug} />
+          <span className="font-semibold">{picked.name}</span>
+        </div>
+      </div>
+
+      {canRule && impact.others.length > 0 && (
+        <div className="rounded-xl border border-line bg-bg p-3">
+          <p className="text-xs leading-relaxed text-ink">
+            <span className="font-semibold">
+              {impact.others.length} other {impact.others.length === 1 ? 'payment' : 'payments'}
+            </span>{' '}
+            to {payeeName} ({rupees(impact.othersTotalPaise, true)}
+            {catsPreview ? ` · currently ${catsPreview}` : ''})
+          </p>
+          {mixed && (
+            <p className="mt-1 text-xs text-muted">
+              Past payments to {payeeName} span multiple categories. Choose &ldquo;Just this&rdquo; or &ldquo;This + upcoming&rdquo; to keep past history intact.
+            </p>
+          )}
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((v) => !v)}
+            className="mt-1.5 min-h-9 text-xs font-medium text-accent"
+          >
+            {expanded ? 'Hide affected payments ▴' : 'Show affected payments ▾'}
+          </button>
+          {expanded && (
+            <ul className="mt-2 divide-y divide-line border-t border-line pt-1 text-xs">
+              {impact.sample.map((o) => (
+                <li key={o.id} className="flex items-center justify-between gap-2 py-1.5">
+                  <span className="min-w-0 flex-1 truncate text-muted">
+                    {dayLabel(o.time_utc)} · {o.category_name} → <span className="font-medium text-ink">{picked.name}</span>
+                  </span>
+                  <span className="shrink-0 font-medium tabular-nums">{rupees(o.amount_paise, true)}</span>
+                </li>
+              ))}
+              {impact.extraCount > 0 && (
+                <li className="pt-1.5 text-muted">and {impact.extraCount} more</li>
+              )}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {!canRule ? (
+        <div className="grid gap-2">
+          <Button kind="primary" onClick={() => onPick('transaction')}>Just this payment</Button>
+        </div>
+      ) : mixed ? (
+        <div className="grid gap-2">
+          <Button kind="primary" onClick={() => onPick('transaction')}>Just this payment</Button>
+          <Button kind="primary" onClick={() => onPick('future')}>
+            This + upcoming payments
+          </Button>
+          {impact.olderOthers.length > 0 && (
+            <p className="-mt-1 px-1 text-xs text-muted">
+              Keeps {impact.olderOthers.length} older {impact.olderOthers.length === 1 ? 'payment' : 'payments'} as {impact.olderOthers.length === 1 ? 'it is' : 'they are'}.
+            </p>
+          )}
+          <Button onClick={() => onPick('merchant')}>
+            All {impact.totalCount} payments (overwrites past)
+          </Button>
+        </div>
+      ) : (
+        <div className="grid gap-2">
+          <Button kind="primary" onClick={() => onPick('future')}>
+            This + upcoming payments
+          </Button>
+          <Button kind="primary" onClick={() => onPick('merchant')}>
+            {impact.others.length > 0 ? `All ${impact.totalCount} payments to ${payeeName}` : `All payments to ${payeeName}`}
+          </Button>
+          <Button onClick={() => onPick('transaction')}>Just this payment</Button>
+        </div>
+      )}
+
+      {canRule && (
+        <p className="text-xs text-muted">
+          Undo any payee rule anytime in Insights → Your rules.
+        </p>
+      )}
     </div>
   )
 }

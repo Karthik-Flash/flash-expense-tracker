@@ -338,13 +338,15 @@ export interface Attachment {
   updated_at: string | null
 }
 
-/** "All payments to <name>" (D-149): a party's default category. */
+/** "All payments to <name>" / "This + upcoming" (D-149, D-193): a party's default category. */
 export interface Rule {
   party_id: number
   name: string
   category: string
   category_name: string
   payments: number
+  /** When set, the rule applies only to payments on or after this UTC timestamp (`scope: 'future'`). */
+  since_utc?: string | null
 }
 
 export type CreditAnswer = 'paid_back' | 'not_paid_back' | 'income'

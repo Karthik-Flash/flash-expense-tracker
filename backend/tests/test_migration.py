@@ -111,6 +111,10 @@ def test_upgrade_check_downgrade_upgrade(url: str) -> None:
     def columns(table: str) -> set[str]:
         return {c["name"] for c in inspect(create_engine(url)).get_columns(table)}
 
+    command.downgrade(cfg, "0024")
+    assert "category_rule_since_utc" not in columns("parties")
+    command.upgrade(cfg, "head")
+    assert "category_rule_since_utc" in columns("parties")
     command.downgrade(cfg, "0021")
     assert not SPLIT_TABLES & tables(url) and "upi_vpa" not in columns("owner_settings")
     command.upgrade(cfg, "head")

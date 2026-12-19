@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 import { HOME, parseHash, parentOf, stack, toHash, type View } from './view.ts'
@@ -77,4 +78,28 @@ test('4E: one person\'s payments and the person sheet live in the URL; Back step
     ['#/transactions', '#/transactions?who=p_12', '#/transactions?txn=7&who=p_12', '#/transactions?txn=7&who=p_12&person=p_12&do=name'],
   )
   assert.deepEqual(parentOf(pay), { ...pay, who: null })
+})
+
+test('D-191: Transactions row click opens and closes TxnSheet cleanly without CSS containing-block trap', () => {
+  // Opening a row from Transactions (plain, month-filtered, search/category/label-filtered, or person-filtered)
+  const cases: View[] = [
+    { ...HOME, tab: 'transactions', month: '2026-12' },
+    { ...HOME, tab: 'transactions', month: '2026-12', category: 'food_drinks', label: 3, q: 'cafe' },
+    { ...HOME, tab: 'transactions', who: 'p_9' },
+  ]
+  for (const base of cases) {
+    const opened = parseHash(toHash({ ...base, txn: 42 }))
+    assert.equal(opened.tab, 'transactions')
+    assert.equal(opened.txn, 42)
+    assert.deepEqual(parentOf(opened), base)
+  }
+
+  // Regression guard: Sheet portals to document.body and .flash-tab-in ends at transform: none with no will-change.
+  const uiSrc = readFileSync(new URL('./ui.tsx', import.meta.url), 'utf8')
+  assert.match(uiSrc, /createPortal\(overlay,\s*document\.body\)/)
+  const cssSrc = readFileSync(new URL('./index.css', import.meta.url), 'utf8')
+  const tabKeyframes = cssSrc.match(/@keyframes flash-tab-in\s*\{[\s\S]*?\n\}/)?.[0] ?? ''
+  assert.match(tabKeyframes, /to\s*\{[\s\S]*?transform:\s*none;/)
+  const tabRule = cssSrc.match(/\.flash-tab-in\s*\{[\s\S]*?\}/)?.[0] ?? ''
+  assert.doesNotMatch(tabRule, /will-change:/)
 })

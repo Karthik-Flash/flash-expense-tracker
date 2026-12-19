@@ -146,3 +146,83 @@ def test_uncategorised_share_is_paise_weighted_and_excludes_ignored_and_credits(
     assert two_cats["uncategorised"]["months"] == [50_000, 2_500]
     assert two_cats["uncategorised"]["total_paise"] == 52_500
     assert two_cats["uncategorised"]["share_bp"] == share(52_500, 152_500)
+
+
+def test_income_credits_counted_in_income_without_corrupting_spent_or_paybacks(
+    client, db_engine
+) -> None:
+    """D-192: marking a credit as 'income' counts it cleanly in Summary & Analytics income_paise
+    without touching Spent or Paid back, and persists across recompute."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import sessionmaker
+
+    from app.models import Transaction
+    from app.pipeline.recompute import recompute
+
+    def add_manual(payload: dict) -> int:
+        res = client.post(
+            "/api/v1/transactions",
+            headers=bearer(token()) | {"Idempotency-Key": str(uuid.uuid4())},
+            json=payload,
+        )
+        assert res.status_code == 201, res.text
+        return res.json()["result"]["id"]
+
+    add_manual(
+        {
+            "direction": "debit",
+            "amount_paise": 100_000,
+            "counterparty": "TEST GROCER",
+            "txn_time_utc": "2026-09-05T10:00:00Z",
+            "category": "groceries",
+        }
+    )
+    inc_id = add_manual(
+        {
+            "direction": "credit",
+            "amount_paise": 350_000,
+            "counterparty": "TEST STIPEND",
+            "txn_time_utc": "2026-09-06T10:00:00Z",
+        }
+    )
+    pb_id = add_manual(
+        {
+            "direction": "credit",
+            "amount_paise": 20_000,
+            "counterparty": "TEST FRIEND A",
+            "txn_time_utc": "2026-09-07T10:00:00Z",
+        }
+    )
+    ign_id = add_manual(
+        {
+            "direction": "credit",
+            "amount_paise": 90_000,
+            "counterparty": "TEST OWN MOVE",
+            "txn_time_utc": "2026-09-08T10:00:00Z",
+        }
+    )
+
+    for tid, ans in ((inc_id, "income"), (pb_id, "paid_back"), (ign_id, "not_paid_back")):
+        r = client.put(
+            f"/api/v1/transactions/{tid}/payback",
+            headers=bearer(token()) | {"Idempotency-Key": str(uuid.uuid4())},
+            json={"answer": ans},
+        )
+        assert r.status_code == 200, r.text
+
+    with sessionmaker(db_engine)() as s:
+        owner_a = s.scalar(select(Transaction.owner_id).where(Transaction.id == inc_id))
+        recompute(s, owner_a, trigger="manual")
+
+    an = fetch(client, "2026-09", "2026-09").json()
+    m = an["months"][0]
+    assert m["spent_paise"] == 100_000
+    assert m["paid_back_paise"] == 20_000
+    assert m["net_paise"] == 80_000
+    assert m["income_paise"] == 350_000
+
+    summary = get(client, "/api/v1/summary", month="2026-09").json()
+    assert summary["spent_paise"] == 100_000
+    assert summary["paid_back_paise"] == 20_000
+    assert summary["net_paise"] == 80_000
+    assert summary["income_paise"] == 350_000
