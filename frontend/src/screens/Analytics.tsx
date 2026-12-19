@@ -4,18 +4,19 @@
 
 import { useEffect, useState } from 'react'
 
+import { classifyFailure, isDeviceOffline, recordFailure } from '../api/errors.ts'
 import type { Analytics as Data } from '../api/types.ts'
-import { ApiError } from '../api/client.ts'
-import { onReset, type Load } from '../data/store.ts'
+import { readAnalyticsCache, saveAnalyticsCache, touchAnalyticsCache } from '../data/local.ts'
+import { onReset, useData, type Load } from '../data/store.ts'
 import { SPANS, spanOf, type Span } from '../exportRange.ts'
 import { currentMonth, dayLabel, monthLabel } from '../lib/dates.ts'
 import { groupIndian, rupees } from '../lib/money.ts'
 import { seePayments, seeTransactions, useApp } from '../state.tsx'
-import { CategoryTile, Empty, Loaded, Money, RowButton, Section } from '../ui.tsx'
+import { Button, CategoryTile, Empty, Loaded, Money, RowButton, Section } from '../ui.tsx'
 import { catColor } from './common.ts'
 
 const SLOW_MS = 3000
-/** The last answer per range, with its ETag: shown at once, then checked (a 304 keeps it). */
+/** In-memory layer over IndexedDB analytics cache, keyed by owner + range (D-190). */
 const cache = new Map<string, { etag: string; data: Data }>()
 // 5G-F: another login on this device must never see these figures (sign-out, D-158).
 onReset(() => cache.clear())
@@ -23,41 +24,115 @@ onReset(() => cache.clear())
 const percent = (bp: number) => (bp > 0 && bp < 100 ? '<1%' : `${Math.round(bp / 100)}%`)
 const short = (month: string) => monthLabel(month).slice(0, 3)
 
-function useAnalytics(start: string, end: string): [Load<Data>, () => void] {
+interface AnalyticsSlot {
+  load: Load<Data>
+  waking: boolean
+  refreshError: string
+}
+
+function useAnalytics(start: string, end: string): {
+  load: Load<Data>
+  waking: boolean
+  refreshError: string
+  retry: () => void
+} {
   const { api } = useApp()
-  const key = `${start}|${end}`
-  const [loads, setLoads] = useState<Record<string, Load<Data>>>({})
+  const ownerId = useData().snapshot?.owner_id ?? ''
+  const key = `${ownerId}|${start}|${end}`
+  const [slots, setSlots] = useState<Record<string, AnalyticsSlot>>({})
   const [ask, setAsk] = useState(0)
   const held = cache.get(key)
-  const load: Load<Data> = loads[key] ?? (held ? { status: 'ready', data: held.data } : { status: 'loading', slow: false })
+  const slot: AnalyticsSlot = slots[key] ?? {
+    load: held ? { status: 'ready', data: held.data } : { status: 'loading', slow: false },
+    waking: false,
+    refreshError: '',
+  }
+
   useEffect(() => {
     let live = true
-    const old = cache.get(key)
-    const put = (l: Load<Data>) => live && setLoads((all) => ({ ...all, [key]: l }))
-    const slow = setTimeout(() => !old && put({ status: 'loading', slow: true }), SLOW_MS)
-    api
-      .analytics(start, end, old?.etag ?? null)
-      .then((answer) => {
-        if (answer.status === 200) cache.set(key, { etag: answer.etag, data: answer.analytics })
-        const data = answer.status === 200 ? answer.analytics : old?.data
-        if (data) put({ status: 'ready', data })
+    const controller = new AbortController()
+    let hasData = Boolean(cache.get(key))
+    const put = (patch: Partial<AnalyticsSlot>) => {
+      if (!live) return
+      setSlots((all) => {
+        const prev = all[key] ?? {
+          load: cache.get(key) ? { status: 'ready', data: cache.get(key)!.data } : { status: 'loading', slow: false },
+          waking: false,
+          refreshError: '',
+        }
+        return { ...all, [key]: { ...prev, ...patch } }
       })
-      .catch((e: unknown) => {
-        if (old) return // an old answer stays on screen when offline
-        const message = e instanceof ApiError && e.status === 0 ? 'You are offline. Analytics needs the server; try again when online.' : e instanceof Error ? e.message : 'Try again.'
-        put({ status: 'error', message })
-      })
-      .finally(() => clearTimeout(slow))
+    }
+
+    const slow = isDeviceOffline()
+      ? undefined
+      : setTimeout(() => {
+          if (!live) return
+          if (hasData) put({ waking: true })
+          else put({ load: { status: 'loading', slow: true }, waking: true })
+        }, SLOW_MS)
+
+    void (async () => {
+      let old = cache.get(key)
+      if (!old && ownerId) {
+        const stored = await readAnalyticsCache(ownerId, start, end).catch(() => null)
+        if (!live) return
+        if (stored) {
+          old = { etag: stored.etag, data: stored.data }
+          cache.set(key, old)
+          hasData = true
+          put({ load: { status: 'ready', data: stored.data }, refreshError: '' })
+        }
+      }
+      try {
+        const answer = await api.analytics(start, end, old?.etag ?? null, controller.signal)
+        if (!live) return
+        const now = Date.now()
+        if (answer.status === 200) {
+          cache.set(key, { etag: answer.etag, data: answer.analytics })
+          hasData = true
+          put({ load: { status: 'ready', data: answer.analytics }, waking: false, refreshError: '' })
+          if (ownerId) {
+            void saveAnalyticsCache({ owner_id: ownerId, start, end, etag: answer.etag, fetched_at: now, data: answer.analytics }).catch(() => {})
+          }
+        } else if (old) {
+          put({ load: { status: 'ready', data: old.data }, waking: false, refreshError: '' })
+          if (ownerId) void touchAnalyticsCache(ownerId, start, end, now).catch(() => {})
+        }
+      } catch (e: unknown) {
+        if (!live || controller.signal.aborted) return
+        const classified = classifyFailure(e)
+        recordFailure(classified, '/api/v1/analytics')
+        if (hasData) {
+          put({ waking: false, refreshError: classified.message })
+        } else {
+          put({ load: { status: 'error', message: classified.message }, waking: false, refreshError: '' })
+        }
+      } finally {
+        clearTimeout(slow)
+      }
+    })()
+
     return () => {
       live = false
+      controller.abort()
       clearTimeout(slow)
     }
-  }, [api, key, start, end, ask])
+  }, [api, ownerId, key, start, end, ask])
+
   const retry = () => {
-    setLoads((all) => ({ ...all, [key]: { status: 'loading', slow: false } }))
+    const cur = cache.get(key)
+    setSlots((all) => ({
+      ...all,
+      [key]: {
+        load: cur ? { status: 'ready', data: cur.data } : { status: 'loading', slow: false },
+        waking: false,
+        refreshError: '',
+      },
+    }))
     setAsk((n) => n + 1)
   }
-  return [load, retry]
+  return { ...slot, retry }
 }
 
 export function AnalyticsSection() {
@@ -65,7 +140,7 @@ export function AnalyticsSection() {
   const now = currentMonth()
   const [custom, setCustom] = useState<[string, string]>([now, now])
   const [start, end] = spanOf(span, custom)
-  const [load, retry] = useAnalytics(start, end)
+  const { load, waking, refreshError, retry } = useAnalytics(start, end)
   const field = 'min-h-11 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 text-sm text-ink'
   return (
     <>
@@ -89,6 +164,17 @@ export function AnalyticsSection() {
           </div>
         )}
       </div>
+      {load.status === 'ready' && waking && (
+        <p role="status" className="mx-4 mt-3 rounded-lg border border-line bg-surface px-3 py-2 text-xs text-muted">
+          Waking up server… Free server can take up to 50s after being idle.
+        </p>
+      )}
+      {load.status === 'ready' && !waking && refreshError && (
+        <div role="alert" className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/35 bg-surface px-3 py-2 text-xs">
+          <span className="min-w-0 flex-1 text-muted">{refreshError}</span>
+          <Button onClick={retry}>Try again</Button>
+        </div>
+      )}
       <Loaded load={load} retry={retry}>
         {(a) => (a.stats.payments === 0 ? <Empty>No payments from {monthLabel(start)} to {monthLabel(end)}.</Empty> : <Charts a={a} />)}
       </Loaded>

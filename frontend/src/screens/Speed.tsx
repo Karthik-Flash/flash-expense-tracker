@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 
+import { useLastFailure } from '../api/errors.ts'
 import { readBoot } from '../boot.ts'
 import { readTimings, type Timing } from '../data/local.ts'
 import { failedOps, useOutbox, waiting } from '../data/outbox.ts'
@@ -83,6 +84,34 @@ function BootBlock() {
   )
 }
 
+/** The last classified API/network failure recorded on this device (D-190). */
+function FailureBlock() {
+  const last = useLastFailure()
+  return (
+    <>
+      <h3 className="mt-4 text-xs font-medium text-muted">Last server / network failure</h3>
+      {last ? (
+        <dl className="mt-1 grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-4 gap-y-0.5 tabular-nums [&_dt]:wrap-break-word">
+          <dt className="text-muted">Kind</dt>
+          <dd>{last.kind}</dd>
+          <dt className="text-muted">HTTP status</dt>
+          <dd>{last.httpStatus ?? 'none'}</dd>
+          <dt className="text-muted">Code</dt>
+          <dd>{last.code ?? '–'}</dd>
+          <dt className="text-muted">Endpoint</dt>
+          <dd className="wrap-break-word">{last.endpoint}</dd>
+          <dt className="text-muted">When</dt>
+          <dd>{istTime(last.at)}</dd>
+          <dt className="text-muted">Message</dt>
+          <dd className="wrap-break-word">{last.message}</dd>
+        </dl>
+      ) : (
+        <p className="mt-1 text-muted">None recorded.</p>
+      )}
+    </>
+  )
+}
+
 /** The last launches, measured on this phone and kept only here (D-090). */
 export function SpeedSheet({ onClose }: { onClose: () => void }) {
   const [timings, setTimings] = useState<Timing[] | null>(null)
@@ -100,6 +129,7 @@ export function SpeedSheet({ onClose }: { onClose: () => void }) {
           Your name as banks show it
         </button>
         <SyncBlock />
+        <FailureBlock />
         <h3 className="mt-4 text-xs font-medium text-muted">Targets</h3>
         <ul className="mt-1 space-y-0.5">
           <li>Open from phone copy: 2 s or less</li>

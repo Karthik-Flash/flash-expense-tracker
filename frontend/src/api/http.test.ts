@@ -1,8 +1,16 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { afterEach, beforeEach, test } from 'node:test'
 
 import type { ApiError, SendRequest } from './client.ts'
-import { HttpApi } from './http.ts'
+import { HttpApi, httpTiming } from './http.ts'
+
+beforeEach(() => {
+  httpTiming.retryDelayMs = 0
+})
+
+afterEach(() => {
+  httpTiming.retryDelayMs = 3_000
+})
 
 type Call = { url: string; init: RequestInit }
 
@@ -72,12 +80,14 @@ test('an owner action: token, Idempotency-Key, path, body; defer only when asked
 
 test('an owner action answers every status; it never signs anyone out', async () => {
   const cases: [number, unknown, unknown, RegExp][] = [
-    [401, { detail: 'not logged in' }, 'not logged in', /session ended/],
+    [401, { detail: 'not logged in' }, 'not logged in', /Session expired/],
     [403, { detail: 'no access' }, 'no access', /no access/],
     [409, { detail: 'in_progress' }, 'in_progress', /In_progress/],
     [422, { detail: 'idempotency_key_reused' }, 'idempotency_key_reused', /Idempotency_key_reused/],
-    [503, { detail: 'TEST internal' }, 'TEST internal', /not ready/],
-    [500, 'not json', null, /had a problem/],
+    [429, { detail: 'slow down' }, 'slow down', /Too many requests/],
+    [503, { detail: 'Database temporarily unavailable', code: 'db_unavailable' }, 'Database temporarily unavailable', /Database is temporarily unavailable/],
+    [503, { detail: 'TEST internal' }, 'TEST internal', /Server error \(HTTP 503\)/],
+    [500, 'not json', null, /Server error \(HTTP 500\)/],
   ]
   for (const [status, body, detail, text] of cases) {
     const s = stub(status, body)
@@ -99,8 +109,8 @@ test('the snapshot: 401 and 403 tell the login layer', async () => {
 
 test('unreachable: an ApiError 0, and no request without a refreshable token', async () => {
   const failed = stub(0, null)
-  await assert.rejects(failed.api.send(op(), signal), (e: ApiError) => e.status === 0)
-  await assert.rejects(failed.api.snapshot(null, signal), /Could not reach the server/)
+  await assert.rejects(failed.api.send(op(), signal), (e: ApiError) => e.status === 0 && e.kind === 'server_unreachable')
+  await assert.rejects(failed.api.snapshot(null, signal), /Phone is online, but Flash server couldn't be reached/)
   const expired = stub(200, {}, async () => {
     throw new TypeError('Failed to fetch') // the token refresh could not reach Supabase
   })
@@ -140,4 +150,62 @@ test('5B-2: a 401 gets one token refresh and one more try; only a second 401 is 
   tokens = ['A', 'B']
   await assert.rejects(api.snapshot(null, signal), (e: ApiError) => e.status === 401)
   assert.deepEqual(lost, [401]) // the banner: "Sign in again"
+})
+
+test('D-190: idempotent GET retries once on transient 502/503/504, waking HTML, or online drop', async () => {
+  const cases: { name: string; first: () => Promise<Response> }[] = [
+    { name: '502', first: async () => new Response('bad gateway', { status: 502 }) },
+    { name: '503', first: async () => new Response(JSON.stringify({ detail: 'booting' }), { status: 503 }) },
+    { name: '504', first: async () => new Response('timeout', { status: 504 }) },
+    { name: 'waking-html', first: async () => new Response('<!doctype html>Waking', { status: 200 }) },
+    { name: 'network-drop', first: async () => { throw new TypeError('Failed to fetch') } },
+  ]
+  for (const tc of cases) {
+    let calls = 0
+    globalThis.fetch = (async () => {
+      calls += 1
+      if (calls === 1) return tc.first()
+      return new Response(JSON.stringify({ start: '2026-07', end: '2026-12', months: [] }), {
+        status: 200,
+        headers: { ETag: '"ok"' },
+      })
+    }) as typeof fetch
+    const api = new HttpApi('https://api.test', async () => 'TOKEN', () => {})
+    const answer = await api.analytics('2026-07', '2026-12', null)
+    assert.equal(answer.status, 200, tc.name)
+    assert.equal(calls, 2, tc.name)
+  }
+})
+
+test('D-190: 503 db_unavailable sets code and kind; offline GET does not retry', async () => {
+  let calls = 0
+  globalThis.fetch = (async () => {
+    calls += 1
+    return new Response(JSON.stringify({ detail: 'Database temporarily unavailable', code: 'db_unavailable' }), { status: 503 })
+  }) as typeof fetch
+  const api = new HttpApi('https://api.test', async () => 'TOKEN', () => {})
+  await assert.rejects(
+    api.analytics('2026-07', '2026-12', null),
+    (e: ApiError) => e.status === 503 && e.kind === 'db_unavailable' && e.code === 'db_unavailable',
+  )
+  assert.equal(calls, 2) // 1 initial + 1 transient boot retry
+
+  // When device is offline, fail fast with kind === 'offline' and zero retries.
+  const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: false } })
+  try {
+    let offlineCalls = 0
+    globalThis.fetch = (async () => {
+      offlineCalls += 1
+      throw new TypeError('Failed to fetch')
+    }) as typeof fetch
+    await assert.rejects(
+      api.analytics('2026-07', '2026-12', null),
+      (e: ApiError) => e.status === 0 && e.kind === 'offline',
+    )
+    assert.equal(offlineCalls, 1)
+  } finally {
+    if (origNav) Object.defineProperty(globalThis, 'navigator', origNav)
+    else delete (globalThis as { navigator?: unknown }).navigator
+  }
 })

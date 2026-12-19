@@ -33,11 +33,15 @@ export function Freshness() {
   return (
     <p className="min-h-5 px-4 text-center text-xs text-muted" role="status">
       {text}
-      {/* A mouse and no touch: a Refresh link; touch screens pull down instead (5B-1). */}
+      {/* Show Refresh inline on failure on touch screens too, and always on fine pointers (D-190). */}
       {data.snapshot && !data.refreshing && (
         <>
-          {text && <span className="hidden [@media(pointer:fine)]:inline"> · </span>}
-          <button type="button" className={`${link} hidden [@media(pointer:fine)]:inline-flex`} onClick={() => void refresh()}>
+          {text && <span className={data.failed ? '' : 'hidden [@media(pointer:fine)]:inline'}> · </span>}
+          <button
+            type="button"
+            className={`${link} ${data.failed ? '' : 'hidden [@media(pointer:fine)]:inline-flex'}`}
+            onClick={() => void refresh()}
+          >
             Refresh
           </button>
         </>
@@ -332,14 +336,17 @@ function Waking() {
   }, [])
   // An estimate, not a promise: it slows down and never reaches the end on its own.
   const share = Math.min(0.92, 1 - Math.exp(-elapsed / 25))
+  const secs = Math.floor(elapsed)
   return (
     <div className="px-4 py-10 text-center" role="status">
-      <p className="font-medium">Starting up, this can take about a minute</p>
-      <p className="mt-1 text-sm text-muted">The server sleeps when nobody uses it.</p>
+      <p className="font-medium">Waking up server…</p>
+      <p className="mt-1 text-sm text-muted">
+        Free server can take up to 50s after being idle.{secs >= 5 ? ` (${secs}s)` : ''}
+      </p>
       <div
         className="mx-auto mt-5 h-1 w-48 rounded-full bg-track"
         role="progressbar"
-        aria-label="Starting up"
+        aria-label="Waking up server"
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(share * 100)}
