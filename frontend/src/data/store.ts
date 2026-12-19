@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from 'react'
 
 import type { Api } from '../api/client.ts'
+import { classifyFailure, clearLastFailure, failureShortLabel, isDeviceOffline, recordFailure, type FailureKind } from '../api/errors.ts'
 import { bootPath, clearBoot } from '../boot.ts'
 import { SCHEMA_VERSION, type Person, type Snapshot } from '../api/types.ts'
 import { istTime, timeLabel, today } from '../lib/dates.ts'
@@ -30,13 +31,28 @@ export interface DataState {
   /** The last refresh failed; what is shown is older. */
   failed: boolean
   error: string
-  /** The first snapshot is slow to come (no phone copy). */
+  /** Classified cause of the last snapshot failure (D-190). */
+  failureKind: FailureKind | null
+  failureStatus: number | null
+  failureCode: string | null
+  /** Refresh has been waiting >3 s while online (server likely waking from idle). */
   slow: boolean
   /** What is shown came from the phone copy, not yet from the server. */
   local: boolean
 }
 
-const EMPTY: DataState = { snapshot: null, fetchedAt: null, refreshing: false, failed: false, error: '', slow: false, local: false }
+const EMPTY: DataState = {
+  snapshot: null,
+  fetchedAt: null,
+  refreshing: false,
+  failed: false,
+  error: '',
+  failureKind: null,
+  failureStatus: null,
+  failureCode: null,
+  slow: false,
+  local: false,
+}
 
 interface Session {
   api: Api
@@ -173,9 +189,13 @@ export function refresh(): Promise<void> {
 async function pull(s: Session): Promise<void> {
   const controller = new AbortController()
   s.controller = controller
-  const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS)
-  const slow = state.snapshot ? undefined : setTimeout(() => session === s && set({ slow: true }), SLOW_MS)
-  set({ refreshing: true })
+  let timedOut = false
+  const timeout = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, TIMEOUT_MS)
+  const slow = isDeviceOffline() ? undefined : setTimeout(() => session === s && set({ slow: true }), SLOW_MS)
+  set({ refreshing: true, slow: false })
   const started = performance.now()
   const ask = ++asks
   let result: Timing['result'] = 'error'
@@ -188,7 +208,7 @@ async function pull(s: Session): Promise<void> {
       result = '304'
       if (s.meta) s.meta = { ...s.meta, fetched_at: now }
       s.fromLocal = false
-      set({ fetchedAt: now, failed: false, error: '', local: false })
+      set({ fetchedAt: now, failed: false, error: '', failureKind: null, failureStatus: null, failureCode: null, local: false })
       for (const hook of appliedHooks) hook(ask)
       await safe(() => touchLocal(now))
     } else {
@@ -199,15 +219,22 @@ async function pull(s: Session): Promise<void> {
       if (s.meta && s.meta.owner_id !== meta.owner_id) await safe(wipeLocal)
       s.meta = meta
       s.fromLocal = false
-      set({ snapshot: answer.snapshot, fetchedAt: now, failed: false, error: '', local: false })
+      set({ snapshot: answer.snapshot, fetchedAt: now, failed: false, error: '', failureKind: null, failureStatus: null, failureCode: null, local: false })
       for (const hook of appliedHooks) hook(ask)
       await safe(() => saveLocal(answer.snapshot, meta))
     }
   } catch (e) {
     if (session !== s) return
-    result = controller.signal.aborted ? 'timeout' : 'error'
-    const message = result === 'timeout' ? 'The server took too long to answer. Try again.' : e instanceof Error ? e.message : 'Could not load.'
-    set({ failed: true, error: message })
+    const classified = classifyFailure(e, { timedOut })
+    result = classified.kind === 'timeout' ? 'timeout' : 'error'
+    recordFailure(classified, '/api/v1/sync/snapshot')
+    set({
+      failed: true,
+      error: classified.message,
+      failureKind: classified.kind,
+      failureStatus: classified.httpStatus,
+      failureCode: classified.code,
+    })
   } finally {
     clearTimeout(timeout)
     clearTimeout(slow)
@@ -252,6 +279,7 @@ export function pauseData(): void {
 export async function clearData(): Promise<void> {
   pauseData()
   clearBoot()
+  clearLastFailure()
   await safe(wipeLocal)
 }
 
@@ -296,12 +324,21 @@ export function agoPhrase(then: number, now = Date.now()): string {
   return istTime(then)
 }
 
-/** The muted line under the month: how fresh the numbers are, "Updated 14:05" (IST; with the
- *  day when not today). `signIn`: the failure is a session to renew, not the network (D-095). */
-export function freshnessLine(d: Pick<DataState, 'fetchedAt' | 'refreshing' | 'failed'>, now = Date.now(), signIn = false): string {
-  if (d.refreshing) return 'Updating…'
+/** The muted line under the month: "Updated 14:05" (IST), "Waking up server…" when waiting >3 s
+ *  online, or the explicit classified failure reason (never "Offline" while online; D-190). */
+export function freshnessLine(
+  d: Pick<DataState, 'fetchedAt' | 'refreshing' | 'failed'> &
+    Partial<Pick<DataState, 'slow' | 'failureKind' | 'failureStatus'>>,
+  now = Date.now(),
+  signIn = false,
+): string {
+  if (d.refreshing) return d.slow && !isDeviceOffline() ? 'Waking up server…' : 'Updating…'
   if (d.fetchedAt === null) return ''
-  if (d.failed) return `${signIn ? 'Not synced' : 'Offline'} · showing data from ${agoPhrase(d.fetchedAt, now)}`
+  if (d.failed) {
+    if (signIn) return `Not synced · showing data from ${agoPhrase(d.fetchedAt, now)}`
+    const kind: FailureKind = d.failureKind ?? (isDeviceOffline() ? 'offline' : 'server_unreachable')
+    return `${failureShortLabel(kind, d.failureStatus)} · showing data from ${agoPhrase(d.fetchedAt, now)}`
+  }
   return `Updated ${today(d.fetchedAt) === today(now) ? timeLabel(new Date(d.fetchedAt).toISOString()) : istTime(d.fetchedAt)}`
 }
 

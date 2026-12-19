@@ -1,16 +1,26 @@
 // The phone copy (D-089): the only module that touches IndexedDB. Database "flash",
-// version 2: the snapshot, its meta, the last 20 launch timings (D-090) and, since 4B-2,
-// the outbox of owner actions (D-091). It never leaves the device; sign-out deletes the
-// whole database.
+// version 3: the snapshot, its meta, the last 20 launch timings (D-090), the outbox of
+// owner actions (D-091), and cached Analytics payloads keyed by owner + period (D-190).
+// It never leaves the device; sign-out deletes the whole database.
 
 import { deleteDB, openDB, type DBSchema, type IDBPDatabase } from 'idb'
 
-import type { Snapshot } from '../api/types.ts'
+import type { Analytics, Snapshot } from '../api/types.ts'
 import type { Op } from './outbox.ts'
 
 const NAME = 'flash'
 const KEY = 'current'
 const KEEP_TIMINGS = 20
+const KEEP_ANALYTICS = 12
+
+export interface CachedAnalytics {
+  owner_id: string
+  start: string
+  end: string
+  etag: string
+  fetched_at: number
+  data: Analytics
+}
 
 export interface Meta {
   etag: string
@@ -43,12 +53,13 @@ interface Schema extends DBSchema {
   meta: { key: string; value: Meta }
   timings: { key: number; value: Timing }
   outbox: { key: number; value: Op }
+  analytics: { key: string; value: CachedAnalytics }
 }
 
 let db: Promise<IDBPDatabase<Schema>> | null = null
 
 function open(): Promise<IDBPDatabase<Schema>> {
-  db ??= openDB<Schema>(NAME, 2, {
+  db ??= openDB<Schema>(NAME, 3, {
     upgrade(d, from) {
       if (from < 1) {
         d.createObjectStore('snapshot')
@@ -57,6 +68,8 @@ function open(): Promise<IDBPDatabase<Schema>> {
       }
       // Version 2 only adds a store: the stored copy, meta and timings stay.
       if (from < 2) d.createObjectStore('outbox', { keyPath: 'seq' })
+      // Version 3 caches Insights analytics per owner + period for instant cold opens (D-190).
+      if (from < 3) d.createObjectStore('analytics')
     },
     blocking() {
       // A newer tab wants to upgrade or delete the database: let it.
@@ -123,6 +136,50 @@ export async function addTiming(t: Timing): Promise<void> {
 /** Newest first. */
 export async function readTimings(): Promise<Timing[]> {
   return (await (await open()).getAll('timings')).reverse()
+}
+
+const analyticsKey = (ownerId: string, start: string, end: string) => `${ownerId}|${start}|${end}`
+
+/** Cached analytics for one owner + period, or null if absent or belonging to another owner. */
+export async function readAnalyticsCache(ownerId: string, start: string, end: string): Promise<CachedAnalytics | null> {
+  if (!ownerId) return null
+  const hit = await (await open()).get('analytics', analyticsKey(ownerId, start, end))
+  return hit && hit.owner_id === ownerId ? hit : null
+}
+
+/** Persist analytics for one owner + period; keeps at most KEEP_ANALYTICS entries per owner. */
+export async function saveAnalyticsCache(entry: CachedAnalytics): Promise<void> {
+  if (!entry.owner_id) return
+  const tx = (await open()).transaction('analytics', 'readwrite')
+  const key = analyticsKey(entry.owner_id, entry.start, entry.end)
+  await tx.store.put(entry, key)
+  const keys = await tx.store.getAllKeys()
+  const prefix = `${entry.owner_id}|`
+  const mine: { key: string; at: number }[] = []
+  for (const k of keys) {
+    if (!k.startsWith(prefix)) continue
+    const val = await tx.store.get(k)
+    if (val) mine.push({ key: k, at: val.fetched_at })
+  }
+  if (mine.length > KEEP_ANALYTICS) {
+    mine.sort((a, b) => a.at - b.at)
+    for (const old of mine.slice(0, mine.length - KEEP_ANALYTICS)) await tx.store.delete(old.key)
+  }
+  await tx.done
+}
+
+/** Refresh `fetched_at` on a 304 Not Modified analytics answer. */
+export async function touchAnalyticsCache(ownerId: string, start: string, end: string, fetchedAt: number): Promise<void> {
+  if (!ownerId) return
+  const tx = (await open()).transaction('analytics', 'readwrite')
+  const key = analyticsKey(ownerId, start, end)
+  const cur = await tx.store.get(key)
+  if (cur && cur.owner_id === ownerId) await tx.store.put({ ...cur, fetched_at: fetchedAt }, key)
+  await tx.done
+}
+
+export async function clearAnalyticsCache(): Promise<void> {
+  await (await open()).clear('analytics')
 }
 
 /** Delete the whole database: sign-out, another login, another schema. */

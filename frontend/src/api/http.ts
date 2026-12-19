@@ -1,20 +1,30 @@
 // HTTP adapter for /api/v1 (docs/api.md). Every request carries the Supabase access token
 // and Accept: application/json (a waking Render answers browser-like requests with an HTML
 // page). 401 and 403 also tell the login layer (auth.ts).
+// Idempotent GET requests perform 1 automatic backoff retry on transient cold-start
+// waking responses (502/503/504, waking HTML, or an online network drop; D-190).
 
 import { ApiError, type Api, type SendAnswer, type SendRequest } from './client.ts'
+import { failureMessage, isDeviceOffline, kindFromStatus } from './errors.ts'
 import { HEADER } from './headers.ts'
 import type { Analytics, AnalyticsAnswer, Snapshot, SnapshotAnswer } from './types.ts'
 
 type Lost = (status: 401 | 403) => void
 
-/** What a failed request says to the owner. The server's own words for 404, 409 and 422. */
-export function errorText(status: number, detail: unknown): string {
-  if (status === 0) return 'Could not reach the server. Check the connection and try again.'
-  if (status === 401) return 'Your session ended. Sign in again.'
+export const COLD_START_TIMEOUT_MS = 90_000
+/** Tunable in unit tests so backoff retries run instantaneously. */
+export const httpTiming = { retryDelayMs: 3_000 }
+
+const TRANSIENT_STATUSES = new Set([502, 503, 504])
+
+/** What a failed request says to the owner. Uses explicit FailureKind wording (D-190). */
+export function errorText(status: number, detail: unknown, code: string | null = null): string {
+  if (status === 0) return failureMessage(isDeviceOffline() ? 'offline' : 'server_unreachable')
+  if (status === 401) return failureMessage('auth_expired')
   if (status === 403) return 'This account has no access.'
-  if (status === 503) return 'The server is not ready yet. Try again in a minute.'
-  if (status >= 500) return 'The server had a problem. Try again.'
+  if (status === 429) return failureMessage('rate_limited')
+  if (status === 503 && code === 'db_unavailable') return failureMessage('db_unavailable')
+  if (status >= 500) return failureMessage('server_error', status)
   if (typeof detail === 'string' && detail) {
     const text = detail[0].toUpperCase() + detail.slice(1)
     return text.endsWith('.') ? text : `${text}.`
@@ -22,25 +32,73 @@ export function errorText(status: number, detail: unknown): string {
   return 'The server did not accept this.'
 }
 
+function parseErrorPayload(body: unknown): { detail: unknown; code: string | null } {
+  if (!body || typeof body !== 'object') return { detail: null, code: null }
+  const obj = body as { detail?: unknown; code?: unknown }
+  return {
+    detail: obj.detail ?? null,
+    code: typeof obj.code === 'string' && obj.code ? obj.code : null,
+  }
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve()
+  if (signal?.aborted) return Promise.reject(new DOMException('aborted', 'AbortError'))
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new DOMException('aborted', 'AbortError'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function withTimeout(ms: number, outer?: AbortSignal): { signal: AbortSignal; timedOut: () => boolean; cleanup: () => void } {
+  const controller = new AbortController()
+  let expired = false
+  const timer = setTimeout(() => {
+    expired = true
+    controller.abort()
+  }, ms)
+  const onOuterAbort = () => controller.abort()
+  if (outer?.aborted) controller.abort()
+  else outer?.addEventListener('abort', onOuterAbort, { once: true })
+  return {
+    signal: controller.signal,
+    timedOut: () => expired,
+    cleanup: () => {
+      clearTimeout(timer)
+      outer?.removeEventListener('abort', onOuterAbort)
+    },
+  }
+}
+
 /** POST /signup (5C, D-128): no login, an invite code. '' when the account exists, else
  *  what to tell the person (the server's words are generic on purpose). */
 export async function signUp(baseUrl: string, email: string, password: string, code: string): Promise<string> {
+  const guard = withTimeout(COLD_START_TIMEOUT_MS)
   let response: Response
   try {
     response = await fetch(baseUrl.replace(/\/+$/, '') + '/api/v1/signup', {
       method: 'POST',
       cache: 'no-store',
-      signal: AbortSignal.timeout(90_000),
+      signal: guard.signal,
       headers: { [HEADER.accept]: 'application/json', [HEADER.contentType]: 'application/json' },
       body: JSON.stringify({ email, password, code }),
     })
   } catch {
-    return errorText(0, null)
+    return guard.timedOut() ? failureMessage('timeout') : errorText(0, null)
+  } finally {
+    guard.cleanup()
   }
   if (response.ok) return ''
-  const detail = ((await response.json().catch(() => null)) as { detail?: unknown } | null)?.detail
-  if (response.status === 422 && typeof detail !== 'string') return 'Check the email, and use a password of 8 to 72 characters.'
-  return typeof detail === 'string' ? detail : errorText(response.status, null)
+  const parsed = parseErrorPayload(await response.json().catch(() => null))
+  if (response.status === 422 && typeof parsed.detail !== 'string') return 'Check the email, and use a password of 8 to 72 characters.'
+  return typeof parsed.detail === 'string' ? parsed.detail : errorText(response.status, null, parsed.code)
 }
 
 export class HttpApi implements Api {
@@ -58,18 +116,27 @@ export class HttpApi implements Api {
     this.renew = renew
   }
 
-  /** The snapshot's response, or an ApiError. A 401 gets one token refresh and one more try. */
-  private async request(method: string, path: string, init: { headers?: Record<string, string>; signal?: AbortSignal; body?: string } = {}, again = true): Promise<Response> {
-    const unreachable = new ApiError(0, errorText(0, null))
+  /** Core request helper with 1 token refresh on 401 and 1 cold-start retry on transient GET failures. */
+  private async request(
+    method: string,
+    path: string,
+    init: { headers?: Record<string, string>; signal?: AbortSignal; body?: string } = {},
+    again = true,
+    canRetryBoot = method === 'GET',
+  ): Promise<Response> {
+    const netError = () => {
+      const kind = isDeviceOffline() ? 'offline' : 'server_unreachable'
+      return new ApiError(0, failureMessage(kind), { kind })
+    }
     let token: string | null
     try {
       token = await this.token()
     } catch {
-      throw unreachable // offline with an expired token: the library could not refresh it
+      throw netError()
     }
     if (!token) {
       this.lost(401)
-      throw new ApiError(401, errorText(401, null))
+      throw new ApiError(401, errorText(401, null), { kind: 'auth_expired' })
     }
     let response: Response
     try {
@@ -86,95 +153,201 @@ export class HttpApi implements Api {
       })
     } catch (e) {
       if (init.signal?.aborted) throw e
-      throw unreachable
+      if (canRetryBoot && !isDeviceOffline()) {
+        await sleepAbortable(httpTiming.retryDelayMs, init.signal)
+        return this.request(method, path, init, again, false)
+      }
+      throw netError()
     }
     if (response.ok || response.status === 304) return response
-    if (response.status === 401 && again && (await this.renew().catch(() => false))) return this.request(method, path, init, false)
+    if (response.status === 401 && again && (await this.renew().catch(() => false))) {
+      return this.request(method, path, init, false, canRetryBoot)
+    }
+    if (canRetryBoot && TRANSIENT_STATUSES.has(response.status) && !isDeviceOffline() && !init.signal?.aborted) {
+      await sleepAbortable(httpTiming.retryDelayMs, init.signal)
+      return this.request(method, path, init, again, false)
+    }
     if (response.status === 401 || response.status === 403) this.lost(response.status)
-    const detail = await response.json().then((b: unknown) => (b as { detail?: unknown } | null)?.detail, () => null)
-    throw new ApiError(response.status, errorText(response.status, detail))
+    const parsed = parseErrorPayload(await response.json().catch(() => null))
+    const kind = kindFromStatus(response.status, parsed.code)
+    throw new ApiError(response.status, errorText(response.status, parsed.detail, parsed.code), { kind, code: parsed.code })
+  }
+
+  private async getJsonOrRetry<T>(
+    path: string,
+    init: { headers?: Record<string, string>; signal?: AbortSignal },
+    parse: (text: string, response: Response) => T | null,
+  ): Promise<{ status: 304 } | { status: 200; response: Response; value: T }> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const canRetry = attempt === 0 && !isDeviceOffline() && !init.signal?.aborted
+      try {
+        const response = await this.request('GET', path, init, true, false)
+        if (response.status === 304) return { status: 304 }
+        const text = await response.text()
+        const value = parse(text, response)
+        if (value !== null) return { status: 200, response, value }
+        // Render's waking HTML interstitial occasionally answers HTTP 200 with HTML instead of JSON.
+        if (canRetry) {
+          await sleepAbortable(httpTiming.retryDelayMs, init.signal)
+          continue
+        }
+        throw new ApiError(502, errorText(502, null), { kind: 'server_error', code: 'invalid_json' })
+      } catch (e) {
+        if (init.signal?.aborted) throw e
+        const transient =
+          e instanceof ApiError &&
+          ((e.status === 0 && e.kind === 'server_unreachable') || TRANSIENT_STATUSES.has(e.status))
+        if (canRetry && transient) {
+          await sleepAbortable(httpTiming.retryDelayMs, init.signal)
+          continue
+        }
+        throw e
+      }
+    }
+    throw new ApiError(502, errorText(502, null), { kind: 'server_error' })
   }
 
   async snapshot(etag: string | null, signal: AbortSignal): Promise<SnapshotAnswer> {
-    const response = await this.request('GET', '/sync/snapshot', { signal, headers: etag ? { [HEADER.ifNoneMatch]: etag } : {} })
-    if (response.status === 304) return { status: 304 }
-    const text = await response.text()
-    let snapshot: Snapshot
-    try {
-      snapshot = JSON.parse(text) as Snapshot
-    } catch {
-      throw new ApiError(502, errorText(502, null)) // not JSON: a waking server's page
-    }
-    return { status: 200, etag: response.headers.get('ETag') ?? '', snapshot, bytes: new TextEncoder().encode(text).length }
+    const res = await this.getJsonOrRetry<{ snapshot: Snapshot; bytes: number }>(
+      '/sync/snapshot',
+      { signal, headers: etag ? { [HEADER.ifNoneMatch]: etag } : {} },
+      (text) => {
+        try {
+          const snapshot = JSON.parse(text) as Snapshot
+          return { snapshot, bytes: new TextEncoder().encode(text).length }
+        } catch {
+          return null
+        }
+      },
+    )
+    if (res.status === 304) return { status: 304 }
+    return { status: 200, etag: res.response.headers.get('ETag') ?? '', snapshot: res.value.snapshot, bytes: res.value.bytes }
   }
 
   async registerDevice(deviceId: string, name: string): Promise<{ token: string }> {
-    const body = JSON.stringify({ device_id: deviceId, name })
-    const response = await this.request('POST', '/devices', { headers: { [HEADER.contentType]: 'application/json' }, body, signal: AbortSignal.timeout(90_000) })
-    const answer = (await response.json().catch(() => null)) as { token?: unknown } | null
-    if (typeof answer?.token !== 'string') throw new ApiError(502, errorText(502, null))
-    return { token: answer.token }
+    const guard = withTimeout(COLD_START_TIMEOUT_MS)
+    try {
+      const body = JSON.stringify({ device_id: deviceId, name })
+      const response = await this.request('POST', '/devices', { headers: { [HEADER.contentType]: 'application/json' }, body, signal: guard.signal })
+      const answer = (await response.json().catch(() => null)) as { token?: unknown } | null
+      if (typeof answer?.token !== 'string') throw new ApiError(502, errorText(502, null))
+      return { token: answer.token }
+    } catch (e) {
+      if (guard.timedOut()) throw new ApiError(0, failureMessage('timeout'), { kind: 'timeout' })
+      throw e
+    } finally {
+      guard.cleanup()
+    }
   }
 
   async exportFile(start: string, end: string, format: 'csv' | 'xlsx'): Promise<Blob> {
-    const query = new URLSearchParams({ start, end, format }).toString()
-    const response = await this.request('GET', `/export?${query}`, { headers: { [HEADER.accept]: '*/*' }, signal: AbortSignal.timeout(90_000) })
-    return response.blob()
+    const guard = withTimeout(COLD_START_TIMEOUT_MS)
+    try {
+      const query = new URLSearchParams({ start, end, format }).toString()
+      const response = await this.request('GET', `/export?${query}`, { headers: { [HEADER.accept]: '*/*' }, signal: guard.signal })
+      return response.blob()
+    } catch (e) {
+      if (guard.timedOut()) throw new ApiError(0, failureMessage('timeout'), { kind: 'timeout' })
+      throw e
+    } finally {
+      guard.cleanup()
+    }
   }
 
-  async analytics(start: string, end: string, etag: string | null): Promise<AnalyticsAnswer> {
-    const query = new URLSearchParams({ start, end }).toString()
-    const headers: Record<string, string> = etag ? { [HEADER.ifNoneMatch]: etag } : {}
-    const response = await this.request('GET', `/analytics?${query}`, { headers, signal: AbortSignal.timeout(90_000) })
-    if (response.status === 304) return { status: 304 }
-    const analytics = (await response.json().catch(() => null)) as Analytics | null
-    if (!analytics?.months) throw new ApiError(502, errorText(502, null)) // a waking server's page
-    return { status: 200, etag: response.headers.get('ETag') ?? '', analytics }
+  async analytics(start: string, end: string, etag: string | null, signal?: AbortSignal): Promise<AnalyticsAnswer> {
+    const guard = withTimeout(COLD_START_TIMEOUT_MS, signal)
+    try {
+      const query = new URLSearchParams({ start, end }).toString()
+      const headers: Record<string, string> = etag ? { [HEADER.ifNoneMatch]: etag } : {}
+      const res = await this.getJsonOrRetry<Analytics>(`/analytics?${query}`, { headers, signal: guard.signal }, (text) => {
+        try {
+          const parsed = JSON.parse(text) as Analytics | null
+          return parsed?.months ? parsed : null
+        } catch {
+          return null
+        }
+      })
+      if (res.status === 304) return { status: 304 }
+      return { status: 200, etag: res.response.headers.get('ETag') ?? '', analytics: res.value }
+    } catch (e) {
+      if (guard.timedOut()) throw new ApiError(0, failureMessage('timeout'), { kind: 'timeout' })
+      throw e
+    } finally {
+      guard.cleanup()
+    }
   }
 
   async createInvite(): Promise<{ code: string }> {
-    const response = await this.request('POST', '/invites', { signal: AbortSignal.timeout(90_000) })
-    const answer = (await response.json().catch(() => null)) as { code?: unknown } | null
-    if (typeof answer?.code !== 'string') throw new ApiError(502, errorText(502, null))
-    return { code: answer.code }
+    const guard = withTimeout(COLD_START_TIMEOUT_MS)
+    try {
+      const response = await this.request('POST', '/invites', { signal: guard.signal })
+      const answer = (await response.json().catch(() => null)) as { code?: unknown } | null
+      if (typeof answer?.code !== 'string') throw new ApiError(502, errorText(502, null))
+      return { code: answer.code }
+    } catch (e) {
+      if (guard.timedOut()) throw new ApiError(0, failureMessage('timeout'), { kind: 'timeout' })
+      throw e
+    } finally {
+      guard.cleanup()
+    }
   }
 
   async attachmentUrl(attachmentId: number): Promise<{ url: string; mime_type: string | null }> {
-    const response = await this.request('GET', `/attachments/${attachmentId}/url`, { signal: AbortSignal.timeout(30_000) })
-    const answer = (await response.json().catch(() => null)) as { url?: unknown; mime_type?: string | null } | null
-    if (typeof answer?.url !== 'string') throw new ApiError(502, errorText(502, null))
-    return { url: answer.url, mime_type: answer.mime_type ?? null }
+    const guard = withTimeout(30_000)
+    try {
+      const response = await this.request('GET', `/attachments/${attachmentId}/url`, { signal: guard.signal })
+      const answer = (await response.json().catch(() => null)) as { url?: unknown; mime_type?: string | null } | null
+      if (typeof answer?.url !== 'string') throw new ApiError(502, errorText(502, null))
+      return { url: answer.url, mime_type: answer.mime_type ?? null }
+    } catch (e) {
+      if (guard.timedOut()) throw new ApiError(0, failureMessage('timeout'), { kind: 'timeout' })
+      throw e
+    } finally {
+      guard.cleanup()
+    }
   }
 
   async createManualTxnNow(body: Record<string, unknown>, opId: string): Promise<{ id: number }> {
-    const response = await this.request('POST', '/transactions', {
-      headers: { [HEADER.contentType]: 'application/json', [HEADER.idempotencyKey]: opId },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(30_000),
-    })
-    const answer = (await response.json().catch(() => null)) as { result?: { id?: unknown } } | null
-    if (typeof answer?.result?.id !== 'number') throw new ApiError(502, errorText(502, null))
-    return { id: answer.result.id }
+    const guard = withTimeout(30_000)
+    try {
+      const response = await this.request('POST', '/transactions', {
+        headers: { [HEADER.contentType]: 'application/json', [HEADER.idempotencyKey]: opId },
+        body: JSON.stringify(body),
+        signal: guard.signal,
+      })
+      const answer = (await response.json().catch(() => null)) as { result?: { id?: unknown } } | null
+      if (typeof answer?.result?.id !== 'number') throw new ApiError(502, errorText(502, null))
+      return { id: answer.result.id }
+    } catch (e) {
+      if (guard.timedOut()) throw new ApiError(0, failureMessage('timeout'), { kind: 'timeout' })
+      throw e
+    } finally {
+      guard.cleanup()
+    }
   }
 
   /** Not through request(): a 409 here is an answer to show, not a lost session. */
   async deleteAccount(): Promise<SendAnswer> {
     const token = await this.token().catch(() => null)
     if (!token) return { status: 401, detail: null, message: errorText(401, null) }
+    const guard = withTimeout(COLD_START_TIMEOUT_MS)
     let response: Response
     try {
       response = await fetch(this.base + '/account/delete', {
         method: 'POST',
         cache: 'no-store',
-        signal: AbortSignal.timeout(90_000),
+        signal: guard.signal,
         headers: { [HEADER.authorization]: `Bearer ${token}`, [HEADER.accept]: 'application/json', [HEADER.contentType]: 'application/json' },
         body: JSON.stringify({ confirm: 'DELETE' }),
       })
     } catch {
+      if (guard.timedOut()) throw new ApiError(0, failureMessage('timeout'), { kind: 'timeout' })
       throw new ApiError(0, errorText(0, null))
+    } finally {
+      guard.cleanup()
     }
-    const detail = ((await response.json().catch(() => null)) as { detail?: unknown } | null)?.detail ?? null
-    return { status: response.status, detail, message: response.ok ? '' : errorText(response.status, detail) }
+    const parsed = parseErrorPayload(await response.json().catch(() => null))
+    return { status: response.status, detail: parsed.detail, message: response.ok ? '' : errorText(response.status, parsed.detail, parsed.code) }
   }
 
   /** One owner action from the outbox, with its Idempotency-Key. A 401 or 403 is answered,
@@ -184,7 +357,7 @@ export class HttpApi implements Api {
     try {
       token = await this.token()
     } catch {
-      throw new ApiError(0, errorText(0, null)) // offline: the token cannot be refreshed
+      throw new ApiError(0, errorText(0, null))
     }
     if (!token) return { status: 401, detail: null, message: errorText(401, null) }
     let response: Response
@@ -207,11 +380,11 @@ export class HttpApi implements Api {
       throw new ApiError(0, errorText(0, null))
     }
     const json: unknown = await response.json().catch(() => null)
-    const detail = (json as { detail?: unknown } | null)?.detail ?? null
+    const parsed = parseErrorPayload(json)
     return {
       status: response.status,
-      detail,
-      message: response.ok ? '' : errorText(response.status, detail),
+      detail: parsed.detail,
+      message: response.ok ? '' : errorText(response.status, parsed.detail, parsed.code),
       ...(response.ok && json !== null ? { body: json } : {}),
     }
   }

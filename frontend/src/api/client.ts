@@ -2,6 +2,7 @@
 // adapter (fake.ts) in local dev with VITE_DEMO=1. Screens read the snapshot (data/store.ts);
 // every owner action goes through the outbox (data/outbox.ts), which calls send().
 
+import { kindFromStatus, type FailureKind } from './errors.ts'
 import type { AnalyticsAnswer, SnapshotAnswer } from './types.ts'
 
 /** One owner action as the outbox sends it (D-091). */
@@ -43,8 +44,8 @@ export interface Api {
    *  server built. Online only; nothing is written. */
   exportFile(start: string, end: string, format: 'csv' | 'xlsx'): Promise<Blob>
   /** GET /analytics (D-148): IST months `start` to `end`; 304 when `etag` is still current.
-   *  Online only. */
-  analytics(start: string, end: string, etag: string | null): Promise<AnalyticsAnswer>
+   *  Supports optional external AbortSignal + 90s cold-start timeout (D-190). */
+  analytics(start: string, end: string, etag: string | null, signal?: AbortSignal): Promise<AnalyticsAnswer>
   /** GET /attachments/{id}/url (D-179): short-lived signed URL (5 min) for private receipt view. */
   attachmentUrl?(attachmentId: number): Promise<{ url: string; mime_type: string | null }>
   /** POST /transactions online-first when immediately chaining a scanned receipt attachment. */
@@ -53,9 +54,13 @@ export interface Api {
 
 export class ApiError extends Error {
   readonly status: number
+  readonly kind: FailureKind
+  readonly code: string | null
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, opts?: { kind?: FailureKind; code?: string | null }) {
     super(message)
     this.status = status
+    this.code = opts?.code ?? null
+    this.kind = opts?.kind ?? kindFromStatus(status, this.code)
   }
 }

@@ -115,3 +115,99 @@ def test_the_request_log_names_templates_never_values(capsys) -> None:
     assert all(
         "987654" not in line and "2026-01" not in line and "s_any" not in line for line in lines
     )
+
+
+def test_500_and_503_db_errors_preserve_cors_headers_and_structured_code() -> None:
+    """D-190: unhandled 500s and SQLAlchemy DB connectivity errors (503) stay inside CORS so
+    Android WebView (https://localhost) reads the true status/code instead of Failed to fetch."""
+    from fastapi import FastAPI
+    from fastapi.middleware.cors import CORSMiddleware
+    from sqlalchemy.exc import InterfaceError, OperationalError
+    from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
+
+    probe = FastAPI(debug=False)
+
+    @probe.get("/boom")
+    def boom():
+        raise RuntimeError("TEST unexpected crash")
+
+    @probe.get("/db-op")
+    def db_op():
+        raise OperationalError("SELECT 1", {}, Exception("connection refused"))
+
+    @probe.get("/db-iface")
+    def db_iface():
+        raise InterfaceError("SELECT 1", {}, Exception("connection closed"))
+
+    @probe.get("/db-pool")
+    def db_pool():
+        raise SQLAlchemyTimeoutError("QueuePool limit overflow")
+
+    probe.add_middleware(main.ErrorBoundary)
+    probe.add_middleware(
+        CORSMiddleware, **main.cors_options([main.VERCEL_ORIGIN, main.CAPACITOR_ORIGIN])
+    )
+
+    android = main.CAPACITOR_ORIGIN
+    with TestClient(probe, raise_server_exceptions=False) as client:
+        r500 = client.get("/boom", headers={"Origin": android})
+        assert r500.status_code == 500
+        assert r500.headers["access-control-allow-origin"] == android
+        assert r500.json() == {"detail": "Internal server error", "code": "server_error"}
+
+        for path in ("/db-op", "/db-iface", "/db-pool"):
+            r503 = client.get(path, headers={"Origin": android})
+            assert r503.status_code == 503, path
+            assert r503.headers["access-control-allow-origin"] == android
+            assert r503.json() == {
+                "detail": "Database temporarily unavailable",
+                "code": "db_unavailable",
+            }
+
+        # Disallowed origin must NEVER receive Access-Control-Allow-Origin even on error.
+        evil = client.get("/db-op", headers={"Origin": "https://evil.example"})
+        assert evil.status_code == 503
+        assert "access-control-allow-origin" not in evil.headers
+
+
+def test_main_app_db_failure_returns_503_with_cors_on_real_route() -> None:
+    """Verify the wired main.app middleware stack catches DB OperationalError inside CORS."""
+    from fastapi.middleware.cors import CORSMiddleware
+    from sqlalchemy.exc import OperationalError
+
+    from app.db import get_session
+
+    def broken_session():
+        raise OperationalError("SELECT 1", {}, Exception("TEST pooler down"))
+
+    main.app.dependency_overrides[get_session] = broken_session
+    try:
+        # Test main.app's own wired CORSMiddleware directly (no extra wrapper).
+        with TestClient(main.app, raise_server_exceptions=False) as direct:
+            r_direct = direct.get(
+                "/api/v1/sync/snapshot",
+                headers={"Origin": ALLOWED, "Authorization": "Bearer fake"},
+            )
+            assert r_direct.status_code == 503
+            assert r_direct.headers["access-control-allow-origin"] == ALLOWED
+            assert r_direct.json() == {
+                "detail": "Database temporarily unavailable",
+                "code": "db_unavailable",
+            }
+
+        wrapped = CORSMiddleware(
+            main.app, **main.cors_options([main.VERCEL_ORIGIN, main.CAPACITOR_ORIGIN])
+        )
+        with TestClient(wrapped, raise_server_exceptions=False) as client:
+            res = client.get(
+                "/api/v1/sync/snapshot",
+                headers={"Origin": main.CAPACITOR_ORIGIN, "Authorization": "Bearer fake"},
+            )
+            assert res.status_code == 503
+            assert res.headers["access-control-allow-origin"] == main.CAPACITOR_ORIGIN
+            assert res.json() == {
+                "detail": "Database temporarily unavailable",
+                "code": "db_unavailable",
+            }
+    finally:
+        main.app.dependency_overrides.clear()

@@ -2696,3 +2696,28 @@ Phase 4.4 (`client.ts`, `http.ts`, `outbox.ts`, `scrollLock.ts`, `state.tsx`, `u
   pending full-history recompute while still bumping `data_versions`. `snapshot.py` replaces the
   `3*N` `v1.label_detail` loop with 2-query `v1.label_details(owner, session, in_spent=inv.in_spent)`.
   `splits.splits_of()` scopes `SplitShare` queries to `SplitShare.split_id.in_(split_ids)`.
+
+## D-190 Cold-start resilience, CORS-safe 500/503 DB errors & explicit failure UX (2026-12-19)
+
+`fix/cold-start-waking-ux-explicit-errors` (`backend/app/main.py`, `frontend/src/api/errors.ts`, `client.ts`, `http.ts`, `data/local.ts`, `data/store.ts`, `screens/Analytics.tsx`, `screens/Speed.tsx`, `ui.tsx`):
+- **CORS-preserving `ErrorBoundary` (backend):** Placed inside `CORSMiddleware` in `main.py` so
+  Starlette's outer `ServerErrorMiddleware` never strips `Access-Control-Allow-Origin` on crashes.
+  Maps `OperationalError`, `InterfaceError`, and SQLAlchemy pool `TimeoutError` to `HTTP 503` with
+  `{"detail": "Database temporarily unavailable", "code": "db_unavailable"}` and unhandled errors to
+  `HTTP 500` with `{"detail": "Internal server error", "code": "server_error"}`, logging only the
+  exception class name (zero SQL parameters or PII). Disallowed origins still receive no CORS header.
+- **Cold-start GET retry & 90s timeout (`http.ts`):** `GET /api/v1/analytics` and `GET /api/v1/sync/snapshot`
+  both use a 90 s cold-start timeout and perform 1 automatic 3 s backoff retry while online on
+  transient waking responses (`502`/`503`/`504`, HTML waking pages, or an immediate online drop).
+  External cancellation (switching periods or leaving Insights) aborts cleanly without recording errors.
+- **IndexedDB v3 analytics cache (`local.ts`, `Analytics.tsx`):** Upgrades `"flash"` DB to v3 adding
+  an `analytics` store keyed by `${owner_id}|${start}|${end}` (capped at 12 ranges per owner, wiped on
+  sign-out or owner switch). Insights renders cached charts immediately while refreshing in the
+  background, showing a non-blocking `Waking up server…` status after 3 s or an explicit failure
+  banner + `Try again` if refresh fails (never wiping cached charts).
+- **Explicit `FailureKind` classifier & diagnostics (`errors.ts`, `store.ts`, `ui.tsx`, `Speed.tsx`):**
+  Replaces catch-all `"Offline"` strings with typed `offline` (ONLY when `navigator.onLine === false`),
+  `timeout`, `server_unreachable`, `db_unavailable`, `server_error`, `auth_expired`, `rate_limited`,
+  and `request_error`. Top status bar displays `Waking up server…` after 3 s online even when cached
+  data is shown, renders explicit labels + tappable `Refresh` on failure, and logs the last failure
+  (`kind`, `httpStatus`, `code`, sanitized `endpoint`, IST timestamp, message) inside `Sync, Speed & Diagnostics`.

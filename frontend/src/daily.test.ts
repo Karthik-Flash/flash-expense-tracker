@@ -82,12 +82,14 @@ test('every To-do list is newest first, ties by the higher id, also from an old 
   assert.deepEqual(newestFirst([], () => undefined, () => 0), [])
 })
 
-test('"Updated 14:05" today, with the day before; offline still says how old', () => {
+test('"Updated 14:05" today, with the day before; failures show explicit cause and age', () => {
   const now = Date.parse('2026-11-19T09:00:00Z') // 14:30 IST
   assert.equal(freshnessLine({ fetchedAt: Date.parse('2026-11-19T08:35:00Z'), refreshing: false, failed: false }, now), 'Updated 14:05')
   assert.equal(freshnessLine({ fetchedAt: Date.parse('2026-11-17T08:35:00Z'), refreshing: false, failed: false }, now), 'Updated Tue 17 Nov, 14:05')
-  assert.equal(freshnessLine({ fetchedAt: now - 5 * 60_000, refreshing: false, failed: true }, now), 'Offline · showing data from 5 min ago')
+  assert.equal(freshnessLine({ fetchedAt: now - 5 * 60_000, refreshing: false, failed: true, failureKind: 'offline' }, now), 'Offline · showing data from 5 min ago')
+  assert.equal(freshnessLine({ fetchedAt: now - 5 * 60_000, refreshing: false, failed: true, failureKind: 'server_unreachable' }, now), 'Server unreachable · showing data from 5 min ago')
   assert.equal(freshnessLine({ fetchedAt: now, refreshing: true, failed: false }, now), 'Updating…')
+  assert.equal(freshnessLine({ fetchedAt: now, refreshing: true, failed: false, slow: true }, now), 'Waking up server…')
 })
 
 test('pull-to-refresh: from the top only, half speed, a trigger, a limit', () => {

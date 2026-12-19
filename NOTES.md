@@ -6,7 +6,20 @@ Status, open items and where things are. Updated after every task. The commands 
 
 ## Status
 
-**Phase 4.4 Final Polish implemented on `fix/phase4.4-linked-delete-scroll-lock-speed`** (18 Dec 2026):
+**Cold-start resilience & explicit failure UX implemented on `fix/cold-start-waking-ux-explicit-errors`** (19 Dec 2026):
+Added inner-CORS `ErrorBoundary` in `backend/app/main.py` mapping SQLAlchemy DB connectivity
+errors (`OperationalError`, `InterfaceError`, pool `TimeoutError`) to `HTTP 503`
+`{"detail": "Database temporarily unavailable", "code": "db_unavailable"}` and unhandled
+exceptions to `HTTP 500` `{"detail": "Internal server error", "code": "server_error"}` while
+preserving `Access-Control-Allow-Origin` for allowed origins (`https://localhost`, Vercel),
+eliminating opaque WebView `Failed to fetch` errors; added typed `FailureKind` classifier
+(`api/errors.ts`), 1-retry cold-start GET recovery (`http.ts`, 90s timeout + 3s backoff on
+transient `502`/`503`/`504`, waking HTML, or online drops), IndexedDB v3 owner-keyed `analytics`
+cache (`local.ts`, `Analytics.tsx`) with non-blocking waking/error banners, explicit top status
+banner (`Waking up server…`, never `"Offline"` while online) with touch-visible `Refresh`, and a
+**Last server / network failure** block in `Sync, Speed & Diagnostics` (`Speed.tsx`, D-190).
+
+**Phase 4.4 Final Polish merged to `main`** (18 Dec 2026):
 Linked manual-bill deletion from `Bills & Warranties` with post-log outbox race handling
 (`deleteBillWithLinked`, `cancelOrDeleteManualCreate`, `SendAnswer.body` returning server-assigned
 `txn_id` to cancel `pending` creates offline, chain `DELETE /transactions/{id}` on `sending`

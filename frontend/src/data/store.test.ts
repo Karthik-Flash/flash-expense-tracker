@@ -3,10 +3,25 @@ import 'fake-indexeddb/auto'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 
-import type { Api } from '../api/client.ts'
-import type { Snapshot, SnapshotAnswer } from '../api/types.ts'
+import { openDB } from 'idb'
+
+import { ApiError, type Api } from '../api/client.ts'
+import { readLastFailure } from '../api/errors.ts'
+import type { Analytics, Snapshot, SnapshotAnswer } from '../api/types.ts'
 import { monthData } from '../screens/derive.ts'
-import { addTiming, readLocal, readTimings, saveLocal, touchLocal, wipeLocal, type Meta, type Timing } from './local.ts'
+import {
+  addTiming,
+  readAnalyticsCache,
+  readLocal,
+  readTimings,
+  saveAnalyticsCache,
+  saveLocal,
+  touchAnalyticsCache,
+  touchLocal,
+  wipeLocal,
+  type Meta,
+  type Timing,
+} from './local.ts'
 import { agoPhrase, clearData, dataState, freshnessLine, refresh, refreshIfIdle, REFRESH_EVERY_MS, speedRows, startData } from './store.ts'
 
 // FAKE snapshots: only the fields the store and the Home selector read.
@@ -115,7 +130,7 @@ test('a 304 moves fetched_at only', async () => {
   assert.ok((stored?.meta.fetched_at ?? 0) >= before)
 })
 
-test('a failed refresh keeps the data and says Offline', async () => {
+test('a failed refresh keeps the data and classifies online vs offline explicitly', async () => {
   await saveLocal(snap(1234), meta({ fetched_at: Date.now() - 5 * 60_000 }))
   const { api } = fakeApi(async () => {
     throw new Error('Could not reach the server.')
@@ -123,8 +138,60 @@ test('a failed refresh keeps the data and says Offline', async () => {
   await startData(api, 'user-a')
   await until(() => !dataState().refreshing)
   assert.equal(monthData(dataState().snapshot!, '2026-11')?.summary.spent_paise, 1234)
-  assert.equal(freshnessLine(dataState()), 'Offline · showing data from 5 min ago')
+  assert.equal(dataState().failureKind, 'server_unreachable')
+  assert.equal(freshnessLine(dataState()), 'Server unreachable · showing data from 5 min ago')
+  assert.equal(freshnessLine({ ...dataState(), failureKind: 'offline' }), 'Offline · showing data from 5 min ago')
+  assert.equal(freshnessLine({ ...dataState(), failureKind: 'timeout' }), 'Server waking up (timed out) · showing data from 5 min ago')
+  assert.equal(freshnessLine({ ...dataState(), failureKind: 'server_error', failureStatus: 503 }), 'Server error (503) · showing data from 5 min ago')
+  assert.equal(freshnessLine({ ...dataState(), failureKind: 'db_unavailable', failureStatus: 503 }), 'Database unavailable (503) · showing data from 5 min ago')
+  assert.equal(freshnessLine({ fetchedAt: Date.now(), refreshing: true, failed: false, slow: true }), 'Waking up server…')
   assert.equal(freshnessLine(dataState(), Date.now(), true), 'Not synced · showing data from 5 min ago')
+  assert.equal(readLastFailure()?.endpoint, '/api/v1/sync/snapshot')
+  assert.equal(readLastFailure()?.kind, 'server_unreachable')
+})
+
+test('D-190: IndexedDB upgrades v2 to v3 keeping snapshot and caches analytics per owner', async () => {
+  const v2 = await openDB('flash', 2, {
+    upgrade(d) {
+      d.createObjectStore('snapshot')
+      d.createObjectStore('meta')
+      d.createObjectStore('timings', { autoIncrement: true })
+      d.createObjectStore('outbox', { keyPath: 'seq' })
+    },
+  })
+  await v2.put('snapshot', snap(555), 'current')
+  await v2.put('meta', meta(), 'current')
+  v2.close()
+
+  // Upgrade to v3 preserves snapshot & adds owner-isolated analytics cache.
+  assert.equal((await readLocal())?.snapshot?.owner_id, 'owner-a')
+  const sample = { start: '2026-07', end: '2026-12', months: [], categories: [], merchants: [], people: [], moves: null, stats: { payments: 0, days: 0, per_day_paise: 0, biggest: null, busiest_weekday: null, ways_bp: { upi: 0, card: 0, other: 0 }, waiting: { count: 0, amount_paise: 0 }, regular: [] } } as unknown as Analytics
+  await saveAnalyticsCache({ owner_id: 'owner-a', start: '2026-07', end: '2026-12', etag: '"a1"', fetched_at: 1000, data: sample })
+  const hit = await readAnalyticsCache('owner-a', '2026-07', '2026-12')
+  assert.equal(hit?.etag, '"a1"')
+  assert.equal(hit?.fetched_at, 1000)
+  // Another owner cannot read owner-a's cached analytics.
+  assert.equal(await readAnalyticsCache('owner-b', '2026-07', '2026-12'), null)
+  await touchAnalyticsCache('owner-a', '2026-07', '2026-12', 2000)
+  assert.equal((await readAnalyticsCache('owner-a', '2026-07', '2026-12'))?.fetched_at, 2000)
+  await wipeLocal()
+  assert.equal(await readAnalyticsCache('owner-a', '2026-07', '2026-12'), null)
+})
+
+test('D-190: 503 db_unavailable on snapshot stores structured status and code', async () => {
+  await saveLocal(snap(1234), meta({ fetched_at: Date.now() - 60_000 }))
+  const { api } = fakeApi(async () => {
+    throw new ApiError(503, 'Database is temporarily unavailable. Try again in a moment.', {
+      kind: 'db_unavailable',
+      code: 'db_unavailable',
+    })
+  })
+  await startData(api, 'user-a')
+  await until(() => !dataState().refreshing)
+  assert.equal(dataState().failureKind, 'db_unavailable')
+  assert.equal(dataState().failureStatus, 503)
+  assert.equal(dataState().failureCode, 'db_unavailable')
+  assert.equal(readLastFailure()?.code, 'db_unavailable')
 })
 
 test('a 200 replaces the copy; sign-out wipes it', async () => {
