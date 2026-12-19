@@ -801,16 +801,22 @@ export const actions = {
   setCategory(
     t: { id: number; display_name: string | null },
     c: Category,
-    scope: 'merchant' | 'transaction',
+    scope: 'merchant' | 'transaction' | 'future',
     item: string,
     person?: { key: string; name: string },
   ): NewOp {
-    const merchant = scope === 'merchant' && (person?.name ?? t.display_name)
+    const payee = person?.name ?? t.display_name
     const targets: Targets = { txns: [t.id] }
     if (scope === 'merchant' && t.display_name) targets.merchants = [t.display_name]
     if (scope === 'merchant' && person) targets.people = [person.key]
+    const kind =
+      scope === 'merchant' && payee
+        ? `All payments to ${payee}: ${c.name}`
+        : scope === 'future' && payee
+          ? `This + upcoming to ${payee}: ${c.name}`
+          : `Category: ${c.name}`
     return {
-      kind: merchant ? `All payments to ${merchant}: ${c.name}` : `Category: ${c.name}`,
+      kind,
       item,
       choice: c.name,
       slug: c.slug,

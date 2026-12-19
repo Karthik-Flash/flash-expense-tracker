@@ -170,7 +170,11 @@ def load_owner(
         ),
         parties=tuple(
             reconcile.Party(
-                p.kind, p.income_label is not None, tuple(party_texts.get(p.id, ())), p.category
+                p.kind,
+                p.income_label is not None,
+                tuple(party_texts.get(p.id, ())),
+                p.category,
+                p.category_rule_since_utc,
             )
             for p in parties
         ),

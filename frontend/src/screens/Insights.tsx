@@ -191,7 +191,10 @@ function Rules({ rules }: { rules: Rule[] }) {
             <li key={r.party_id} className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 py-1">
               <span className="min-w-[min(8rem,45vw)] flex-1">
                 <span className="block wrap-break-word">{r.name}</span>
-                <span className="block text-xs text-muted">{r.category_name} · {r.payments} {r.payments === 1 ? 'payment' : 'payments'}</span>
+                <span className="block text-xs text-muted">
+                  {r.category_name} · {r.payments} {r.payments === 1 ? 'payment' : 'payments'}
+                  {r.since_utc ? ` · from ${dayLabel(r.since_utc)}` : ''}
+                </span>
               </span>
               <Button onClick={() => void enqueue(actions.undoRule(r))}>Undo</Button>
             </li>

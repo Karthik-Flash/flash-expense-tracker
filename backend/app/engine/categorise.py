@@ -302,7 +302,8 @@ def _one(t: Txn, d: Derived, owner: OwnerData, result: Result, rules: str) -> Ca
         return Categorised(NOT_SPENDING[d.role], f"NS_{d.role}", "engine")
     party = None if d.party is None else owner.parties[d.party]
     if party and party.category:
-        return Categorised(party.category, "OWNER_party", "owner")
+        if party.category_rule_since_utc is None or t.txn_time_utc >= party.category_rule_since_utc:
+            return Categorised(party.category, "OWNER_party", "owner")
     merchant = result.merchants[t.id]
     if t.direction == "debit":  # role and channel
         if t.channel == "atm":

@@ -108,3 +108,87 @@ def test_a_per_credit_paid_back_lowers_net_without_a_person_answer(client, data)
     after = summary(client, month)
     assert after["net_paise"] == start["net_paise"] - credit["amount_paise"]
     assert after["spent_paise"] == start["spent_paise"]
+
+
+def test_future_scope_applies_to_this_and_upcoming_only_and_undo_clears_since(
+    client, db_engine, run
+) -> None:
+    """D-193: scope='txn' touches 1 row; scope='future' sets category_rule_since_utc so only
+    this + newer/upcoming payments change while older ones stay untouched; scope='merchant'
+    clears since_utc to cover all history; DELETE /rules/{party_id} clears both."""
+    from sqlalchemy.orm import sessionmaker
+
+    from app.models import Party
+
+    token = register(client).json()["token"]
+    # Three payments to the same payee: older (T+1h), middle (T+4h), newer (T+8h).
+    for idx, (hrs, ref) in enumerate(
+        ((1, "612300000101"), (4, "612300000102"), (8, "612300000103")), start=1
+    ):
+        body = UPI_SENT.replace("612300000002", ref)
+        upload(client, token, sms(body, when=WHEN + timedelta(hours=hrs), n=idx))
+
+    rows = sorted(payments(client, "Test Cafe New"), key=lambda r: r["time_utc"])
+    assert len(rows) == 3
+    older, middle, newer = rows
+    engine_cat = older["category"]
+
+    # 1. scope="txn" (alias of "transaction"): changes ONLY middle.
+    r_txn = put(
+        client,
+        f"/api/v1/transactions/{middle['id']}/category",
+        {"category": "health", "scope": "txn"},
+    )
+    assert r_txn.status_code == 200
+    by_id = {r["id"]: r["category"] for r in payments(client, "Test Cafe New")}
+    assert by_id == {older["id"]: engine_cat, middle["id"]: "health", newer["id"]: engine_cat}
+
+    # 2. scope="future" on middle: covers middle + newer (+ future upload), leaves older untouched!
+    r_fut = put(
+        client,
+        f"/api/v1/transactions/{middle['id']}/category",
+        {"category": "travel", "scope": "future"},
+    )
+    assert r_fut.status_code == 200
+    body4 = UPI_SENT.replace("612300000002", "612300000104")
+    upload(client, token, sms(body4, when=WHEN + timedelta(hours=12), n=4))
+    run("recompute")
+
+    rows4 = sorted(payments(client, "Test Cafe New"), key=lambda r: r["time_utc"])
+    assert len(rows4) == 4
+    assert rows4[0]["category"] == engine_cat  # older untouched!
+    assert [r["category"] for r in rows4[1:]] == ["travel", "travel", "travel"]
+
+    snap = get(client, "/api/v1/sync/snapshot").json()
+    (rule,) = snap["profile"]["rules"]
+    assert rule["category"] == "travel"
+    assert rule["payments"] == 3
+    assert rule["since_utc"] is not None
+
+    # 3. scope="merchant": clears category_rule_since_utc so ALL 4 payments get groceries.
+    r_all = put(
+        client,
+        f"/api/v1/transactions/{middle['id']}/category",
+        {"category": "groceries", "scope": "merchant"},
+    )
+    assert r_all.status_code == 200
+    assert {r["category"] for r in payments(client, "Test Cafe New")} == {"groceries"}
+    snap2 = get(client, "/api/v1/sync/snapshot").json()
+    assert snap2["profile"]["rules"][0]["since_utc"] is None
+    assert snap2["profile"]["rules"][0]["payments"] == 4
+
+    # 4. Re-apply future, then DELETE /rules/{party_id} must clear both category & since_utc.
+    assert (
+        put(
+            client,
+            f"/api/v1/transactions/{middle['id']}/category",
+            {"category": "shopping", "scope": "future"},
+        ).status_code
+        == 200
+    )
+    party_id = rule["party_id"]
+    assert delete(client, f"/api/v1/rules/{party_id}").status_code == 200
+    with sessionmaker(db_engine)() as s:
+        p = s.get(Party, party_id)
+        assert p is not None and p.category is None and p.category_rule_since_utc is None
+    assert {r["category"] for r in payments(client, "Test Cafe New")} == {engine_cat}

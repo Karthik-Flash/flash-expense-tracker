@@ -45,7 +45,7 @@ from app.models import (
 )
 
 ANSWERS = ("friend", "income", "ignore")
-SCOPES = ("merchant", "transaction")
+SCOPES = ("merchant", "transaction", "txn", "future")
 MAX_NAME = LABEL_MAX  # a label, income label or name, trimmed, spaces joined (D-097)
 ANSWER_ROLES = ("ignored", "payback", "income")  # the role decisions a sender answer writes
 ONE = "one"  # owner_roles.scope of a per-credit Paid back / Not paid back answer (D-149)
@@ -300,16 +300,27 @@ def _plain(session: Session, party: Party) -> bool:
 def set_category(
     session: Session, owner_id: uuid.UUID, txn_id: int, slug: str, scope: str, source: str
 ) -> None:
-    """scope merchant: the party default, for every past and future payment; this
-    transaction then follows it. scope transaction: a one-off on this transaction only."""
+    """Category rule scopes (D-193):
+    - `merchant`: party default for all non-overridden history + future (`category_rule_since_utc=None`).
+    - `future`: party default for this transaction + all newer/upcoming ones (`category_rule_since_utc=t.txn_time_utc`).
+    - `transaction` / `txn`: one-off override on this transaction only; party default untouched.
+    """
     if slug not in CATEGORIES:
         raise ActionError("invalid", "not a category of the list")
     if scope not in SCOPES:
-        raise ActionError("invalid", "scope must be merchant or transaction")
-    _transaction(session, owner_id, txn_id)
+        raise ActionError("invalid", "scope must be merchant, future, transaction or txn")
+    t = _transaction(session, owner_id, txn_id)
     one_off = session.get(OwnerCategory, txn_id)
     if scope == "merchant":
-        party_for(session, owner_id, txn_id, source).category = slug
+        party = party_for(session, owner_id, txn_id, source)
+        party.category = slug
+        party.category_rule_since_utc = None
+        if one_off is not None:
+            session.delete(one_off)
+    elif scope == "future":
+        party = party_for(session, owner_id, txn_id, source)
+        party.category = slug
+        party.category_rule_since_utc = t.txn_time_utc
         if one_off is not None:
             session.delete(one_off)
     else:
@@ -366,18 +377,42 @@ def category_rules(session: Session, owner_id: uuid.UUID) -> list[dict]:
             .group_by(TxnDerived.party_id)
         ).all()
     )
-    parties = session.scalars(
-        select(Party)
-        .where(Party.owner_id == owner_id, Party.category.is_not(None))
-        .order_by(Party.id)
+    parties = list(
+        session.scalars(
+            select(Party)
+            .where(Party.owner_id == owner_id, Party.category.is_not(None))
+            .order_by(Party.id)
+        )
     )
+    scoped_counts: dict[int, int] = {}
+    for p in parties:
+        if p.category_rule_since_utc is not None:
+            scoped_counts[p.id] = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(TxnDerived)
+                    .join(Transaction, Transaction.id == TxnDerived.transaction_id)
+                    .where(
+                        Transaction.owner_id == owner_id,
+                        Transaction.status == "active",
+                        TxnDerived.party_id == p.id,
+                        Transaction.txn_time_utc >= p.category_rule_since_utc,
+                    )
+                )
+                or 0
+            )
     return [
         {
             "party_id": p.id,
             "name": p.display_name or p.label,
             "category": p.category,
             "category_name": CATEGORIES.get(p.category, p.category),
-            "payments": count.get(p.id, 0),
+            "payments": scoped_counts[p.id] if p.id in scoped_counts else count.get(p.id, 0),
+            "since_utc": p.category_rule_since_utc.astimezone(UTC)
+            .isoformat()
+            .replace("+00:00", "Z")
+            if p.category_rule_since_utc
+            else None,
         }
         for p in parties
     ]
@@ -390,6 +425,7 @@ def undo_rule(session: Session, owner_id: uuid.UUID, party_id: int) -> None:
     if party is None or party.owner_id != owner_id:
         raise ActionError("not_found", "no such rule")
     party.category = None
+    party.category_rule_since_utc = None
     session.flush()
 
 

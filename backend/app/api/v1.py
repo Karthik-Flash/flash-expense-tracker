@@ -80,7 +80,7 @@ class SenderAnswer(Body):
 
 class CategoryAnswer(Body):
     category: str = Field(max_length=40)
-    scope: Literal["merchant", "transaction"]
+    scope: Literal["merchant", "transaction", "txn", "future"]
 
 
 class CreditAnswer(Body):

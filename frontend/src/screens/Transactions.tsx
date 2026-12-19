@@ -13,6 +13,7 @@ import { Button, CategoryTile, Empty, Freshness, Header, Icon, Loaded, Money, Mo
 import { asksPaidBack, countsInSpent, inCategory, investmentTag, labelName, leftFor, matches, monthTxns, partyWord, paybackLines, personKey, senderOfCredit } from './derive.ts'
 import { isCredit, nameOf, roleText, subtitle } from './common.ts'
 import { daysUntil, formatCountdown } from '../lib/bills.ts'
+import { computeCategoryImpact } from '../lib/categoryScope.ts'
 import { takeSplitOpen } from '../lib/splits.ts'
 import { InlineSplitBillCard } from './BillPreview.tsx'
 import { AttachBillView } from './Bills.tsx'
@@ -410,19 +411,28 @@ function TxnSheet({ txn, onClose }: { txn: Txn; onClose: () => void }) {
       {step.kind === 'scope' && (() => {
         const picked = cats.find((c) => c.slug === step.slug)
         if (!picked) return null
+        const gone = deletedTxnIds(ops)
+        const allTxns = load.status === 'ready' ? load.data.transactions.filter((t) => !gone.has(t.id)) : []
         return (
-          <div className="space-y-2 px-4 py-4">
-            <p className="text-sm text-muted">{picked.name}</p>
-            <div className="grid gap-2">
-              <Button onClick={() => save(actions.setCategory(txn, picked, 'transaction', item))}>Just this payment</Button>
-              {txn.display_name && (
-                <Button kind="primary" onClick={() => save(actions.setCategory(txn, picked, 'merchant', item))}>
-                  All payments to {txn.display_name}
-                </Button>
-              )}
-            </div>
-            <p className="text-xs text-muted">"All payments" covers past and future payments to them. Undo it in Insights, Your rules.</p>
-          </div>
+          <CategoryScopeStep
+            txn={txn}
+            picked={picked}
+            item={item}
+            person={person ? { key: person.key, name: shownName(ops, person) } : undefined}
+            allTxns={allTxns}
+            onBack={() => setStep({ kind: 'category' })}
+            onPick={(scope) =>
+              save(
+                actions.setCategory(
+                  txn,
+                  picked,
+                  scope,
+                  item,
+                  person ? { key: person.key, name: shownName(ops, person) } : undefined,
+                ),
+              )
+            }
+          />
         )
       })()}
       {step.kind === 'label' && (
@@ -590,6 +600,126 @@ function PaidBack({ s, txn, server }: { s: Sender | undefined; txn: Txn; server:
       )}
       {one && <Pending op={one} />}
       {mark && <Pending op={mark} />}
+    </div>
+  )
+}
+
+/** Category scope picker with live local impact preview & safe smart defaults (D-193). */
+function CategoryScopeStep({
+  txn,
+  picked,
+  item,
+  person,
+  allTxns,
+  onBack,
+  onPick,
+}: {
+  txn: Txn
+  picked: { slug: string; name: string }
+  item: string
+  person?: { key: string; name: string }
+  allTxns: Txn[]
+  onBack: () => void
+  onPick: (scope: 'transaction' | 'future' | 'merchant') => void
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const payeeName = person?.name || txn.display_name || item
+  const canRule = Boolean(txn.display_name || txn.person_id)
+  const impact = computeCategoryImpact(txn, allTxns, picked.slug)
+  const mixed = impact.layout === 'safe_first'
+  const catsPreview =
+    impact.existingCategories.length <= 3
+      ? impact.existingCategories.join(', ')
+      : `${impact.existingCategories.slice(0, 3).join(', ')} +${impact.existingCategories.length - 3}`
+
+  return (
+    <div className="space-y-3.5 px-4 py-4 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <button type="button" onClick={onBack} className="min-h-10 text-sm font-medium text-accent">
+          ← Categories
+        </button>
+        <div className="flex items-center gap-2">
+          <CategoryTile slug={picked.slug} />
+          <span className="font-semibold">{picked.name}</span>
+        </div>
+      </div>
+
+      {canRule && impact.others.length > 0 && (
+        <div className="rounded-xl border border-line bg-bg p-3">
+          <p className="text-xs leading-relaxed text-ink">
+            <span className="font-semibold">
+              {impact.others.length} other {impact.others.length === 1 ? 'payment' : 'payments'}
+            </span>{' '}
+            to {payeeName} ({rupees(impact.othersTotalPaise, true)}
+            {catsPreview ? ` · currently ${catsPreview}` : ''})
+          </p>
+          {mixed && (
+            <p className="mt-1 text-xs text-muted">
+              Past payments to {payeeName} span multiple categories. Choose &ldquo;Just this&rdquo; or &ldquo;This + upcoming&rdquo; to keep past history intact.
+            </p>
+          )}
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((v) => !v)}
+            className="mt-1.5 min-h-9 text-xs font-medium text-accent"
+          >
+            {expanded ? 'Hide affected payments ▴' : 'Show affected payments ▾'}
+          </button>
+          {expanded && (
+            <ul className="mt-2 divide-y divide-line border-t border-line pt-1 text-xs">
+              {impact.sample.map((o) => (
+                <li key={o.id} className="flex items-center justify-between gap-2 py-1.5">
+                  <span className="min-w-0 flex-1 truncate text-muted">
+                    {dayLabel(o.time_utc)} · {o.category_name} → <span className="font-medium text-ink">{picked.name}</span>
+                  </span>
+                  <span className="shrink-0 font-medium tabular-nums">{rupees(o.amount_paise, true)}</span>
+                </li>
+              ))}
+              {impact.extraCount > 0 && (
+                <li className="pt-1.5 text-muted">and {impact.extraCount} more</li>
+              )}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {!canRule ? (
+        <div className="grid gap-2">
+          <Button kind="primary" onClick={() => onPick('transaction')}>Just this payment</Button>
+        </div>
+      ) : mixed ? (
+        <div className="grid gap-2">
+          <Button kind="primary" onClick={() => onPick('transaction')}>Just this payment</Button>
+          <Button kind="primary" onClick={() => onPick('future')}>
+            This + upcoming payments
+          </Button>
+          {impact.olderOthers.length > 0 && (
+            <p className="-mt-1 px-1 text-xs text-muted">
+              Keeps {impact.olderOthers.length} older {impact.olderOthers.length === 1 ? 'payment' : 'payments'} as {impact.olderOthers.length === 1 ? 'it is' : 'they are'}.
+            </p>
+          )}
+          <Button onClick={() => onPick('merchant')}>
+            All {impact.totalCount} payments (overwrites past)
+          </Button>
+        </div>
+      ) : (
+        <div className="grid gap-2">
+          <Button kind="primary" onClick={() => onPick('future')}>
+            This + upcoming payments
+          </Button>
+          <Button kind="primary" onClick={() => onPick('merchant')}>
+            {impact.others.length > 0 ? `All ${impact.totalCount} payments to ${payeeName}` : `All payments to ${payeeName}`}
+          </Button>
+          <Button onClick={() => onPick('transaction')}>Just this payment</Button>
+        </div>
+      )}
+
+      {canRule && (
+        <p className="text-xs text-muted">
+          Undo any payee rule anytime in Insights → Your rules.
+        </p>
+      )}
     </div>
   )
 }

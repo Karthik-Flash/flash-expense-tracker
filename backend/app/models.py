@@ -351,9 +351,11 @@ class Party(Base):
     label: Mapped[str] = mapped_column(String(80))
     kind: Mapped[str] = mapped_column(String(10))
     income_label: Mapped[str | None] = mapped_column(String(80))
-    # The owner's default category for every payment to this party (a slug; no CHECK,
-    # so a new category needs no migration).
+    # The owner's default category for payments to this party (a slug; no CHECK, so a new
+    # category needs no migration). When category_rule_since_utc is set (scope="future",
+    # D-193), the rule applies only to transactions with txn_time_utc >= that timestamp.
     category: Mapped[str | None] = mapped_column(String(40))
+    category_rule_since_utc: Mapped[datetime | None] = mapped_column(UtcDateTime)
     display_name: Mapped[str | None] = mapped_column(String(LABEL_MAX))
     source: Mapped[str] = mapped_column(String(10))
     created_at: Mapped[datetime] = _created()
